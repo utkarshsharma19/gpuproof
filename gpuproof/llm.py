@@ -15,15 +15,35 @@ from pathlib import Path
 import httpx
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_dotenv(path: Path) -> None:
+    """Read KEY=VALUE lines from .env (gitignored). Real env vars win."""
+    if not path.exists() or os.environ.get("GPUPROOF_NO_DOTENV"):
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip())
+
+
+_load_dotenv(ROOT / ".env")
 TRACE_DIR = Path(os.environ.get("GPUPROOF_TRACE_DIR", ROOT / "traces"))
 
 BASE_URL = os.environ.get("MODEL_BASE_URL", "https://api.meta.ai/v1")
 MODEL_ID = os.environ.get("MODEL_ID", "muse-ember-1.0")
 
-# USD per 1M tokens (spec section 7)
-PRICE_IN = 0.10
-PRICE_CACHED = 0.004
-PRICE_OUT = 0.50
+# USD per 1M tokens: (input, cached input, output). Only Ember's price is known
+# (spec section 7). Another model is refused until its price is added here or
+# given as MODEL_PRICE="in,cached,out", so the budget guard is never guessing.
+PRICES = {"muse-ember-1.0": (0.10, 0.004, 0.50)}
+if os.environ.get("MODEL_PRICE"):
+    PRICES[MODEL_ID] = tuple(float(x) for x in os.environ["MODEL_PRICE"].split(","))
+if MODEL_ID not in PRICES:
+    raise SystemExit(f"No price known for model {MODEL_ID!r}. Set MODEL_PRICE=in,cached,out "
+                     "(USD per 1M tokens) from the Meta pricing page before using it.")
+PRICE_IN, PRICE_CACHED, PRICE_OUT = PRICES[MODEL_ID]
 MAX_INPUT_TOKENS = 200_000  # above this the whole request is billed higher
 
 

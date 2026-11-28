@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from .agent import evaluate, load_verdicts, scan
-from .llm import ROOT, Budget, make_client
+from .llm import MODEL_ID, ROOT, Budget, make_client
 from .synth import generate, load_fleet, write_fleet
 
 DATA = Path(os.environ.get("GPUPROOF_DATA_DIR", ROOT / "data"))
@@ -16,8 +16,12 @@ FLEET = DATA / "fleet.jsonl"
 
 
 def verdicts_path(mock: bool) -> Path:
-    # Mock results never mix with real ones.
-    return DATA / ("verdicts_mock.jsonl" if mock else "verdicts.jsonl")
+    # Mock results never mix with real ones; each model keeps its own file.
+    if mock:
+        return DATA / "verdicts_mock.jsonl"
+    if MODEL_ID == "muse-ember-1.0":
+        return DATA / "verdicts.jsonl"
+    return DATA / f"verdicts_{MODEL_ID}.jsonl"
 
 
 def main(argv=None):
