@@ -134,8 +134,9 @@ export interface ClusterDetail extends Omit<ClusterSummary, "fabric" | "verdict"
 }
 export interface Incident { id: string; opened: number; text: string; acknowledged: number | null; resolved: number | null;
   owner_note: string; response_deadline: number; late: boolean; status: "open" | "acknowledged" | "resolved" }
-export interface Probe { direction: string; proto: string; port: number | null; ip: string; expect: string; got: string | null; status: string; decided_by: string; why: string }
-export interface NetTest { mode: "docker" | "simulated"; ok: boolean | null; passed: number; total: number; probes: Probe[]; nftables: string; skipped: string[]; seconds?: number; note?: string; time?: number }
+export interface Probe { direction: string; proto: string; port: number | null; ip: string; expect: string; got: string | null; status: string; decided_by: string; why: string; vantage?: string }
+export interface NetTest { mode: "docker" | "vm" | "simulated"; ok: boolean | null; passed: number; total: number; probes: Probe[]; nftables: string; skipped: string[]; seconds?: number; note?: string; time?: number;
+  machines?: { host: string; client: string; mac: string } }
 export interface RentalFull {
   id: string; gpu: string; gpu_ids: string[]; cluster_id: string | null; owner: string; renter: string; hours: number;
   rate_per_hr: number; total_usd: number; created: number; activated: number | null; ended: number | null; end_reason: string | null;

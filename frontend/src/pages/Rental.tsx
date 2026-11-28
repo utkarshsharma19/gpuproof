@@ -182,28 +182,37 @@ function IncidentsCard({ r, isRenter, isOwner, onChange }: { r: RentalFull; isRe
 
 function NetworkTest({ rentalId, last, onDone }: { rentalId: string; last: RentalFull["network_test"]; onDone: () => void }) {
   const prev = useApi<NetTest | null>(`/api/rentals/${encodeURIComponent(rentalId)}/network-test`);
+  const targets = useApi<{ docker: boolean; vm: boolean }>("/api/network-test/targets");
+  const [where, setWhere] = useState<"auto" | "vm" | "docker">("auto");
   const [res, setRes] = useState<NetTest | null>(null);
-  const run = useAction(async () => { setRes(await api<NetTest>(`/api/rentals/${rentalId}/network-test`, {})); onDone(); });
+  const run = useAction(async () => { setRes(await api<NetTest>(`/api/rentals/${rentalId}/network-test?where=${where}`, {})); onDone(); });
   const t = res ?? prev.data;
   return (
     <div className="stack" style={{ gap: 12 }}>
       <div className="section-title" style={{ margin: 0 }}><ShieldCheck size={13} />Prove the rules work</div>
       <div className="row">
-        <button className="btn primary" disabled={run.busy} onClick={() => run.run()}><ShieldCheck size={15} />{run.busy ? "Testing in sandbox… (about 30 s)" : "Run network test"}</button>
+        <div className="seg">
+          {([["auto", "Best available"], ["vm", "Real machines"], ["docker", "Containers"]] as const).map(([k, l]) => (
+            <button key={k} className={where === k ? "on" : ""} disabled={(k === "vm" && !targets.data?.vm) || (k === "docker" && !targets.data?.docker)}
+              onClick={() => setWhere(k)}>{l}</button>))}
+        </div>
+        <button className="btn primary" disabled={run.busy} onClick={() => run.run()}><ShieldCheck size={15} />{run.busy ? "Testing… (about 40 s)" : "Run network test"}</button>
         {last && !res && <span className="small muted">Last run: {last.passed}/{last.total} probes passed ({last.mode})</span>}
       </div>
-      <div className="small muted">Builds the real firewall from these rules, applies it to a throwaway sandbox server, and makes real connections from the allowed and blocked addresses.</div>
+      <div className="small muted">Builds the real nftables firewall from these rules and applies it to a test server, then makes real connections from the allowed and blocked addresses.
+        <b> Real machines</b>: two Ubuntu VMs on a real network plus this server as an outside vantage{targets.data && !targets.data.vm ? " (not running)" : ""}. <b>Containers</b>: throwaway Docker sandbox{targets.data && !targets.data.docker ? " (Docker is off)" : ""}.</div>
       <ErrorText error={run.error} />
       {t && (
         <>
           <Callout tone={t.mode === "simulated" ? "warn" : t.ok ? "good" : "bad"}>
-            {t.mode === "simulated" ? t.note : <><b>{t.passed} of {t.total} probes behaved as the rules say</b> — tested with real connections in {t.seconds} s.</>}
+            {t.mode === "simulated" ? t.note : <><b>{t.passed} of {t.total} probes behaved as the rules say</b> — real connections {t.mode === "vm" ? `on real machines (host ${t.machines?.host}, renter ${t.machines?.client}, outside ${t.machines?.mac})` : "in the container sandbox"}, {t.seconds} s.</>}
           </Callout>
           <div className="table-wrap" style={{ maxHeight: 360 }}>
             <table className="tbl small">
-              <thead><tr><th>Result</th><th>Direction</th><th>Connection</th><th>Expected</th><th>Got</th><th>Decided by</th></tr></thead>
+              <thead><tr><th>Result</th><th>From</th><th>Direction</th><th>Connection</th><th>Expected</th><th>Got</th><th>Decided by</th></tr></thead>
               <tbody>{t.probes.map((p, i) => (
                 <tr key={i}><td><Badge tone={p.status === "pass" ? "good" : p.status === "not_run" ? "neutral" : "bad"}>{p.status.replace("_", " ")}</Badge></td>
+                  <td className="muted">{p.vantage ?? (p.direction === "inbound" ? "renter side" : "host")}</td>
                   <td>{p.direction}</td><td className="mono">{p.proto.toUpperCase()}{p.port ? `:${p.port}` : ""} {p.direction === "inbound" ? "from" : "to"} {p.ip}</td>
                   <td>{p.expect}</td><td>{p.got ?? "–"}</td><td className="mono faint">{p.decided_by}</td></tr>))}</tbody>
             </table>
