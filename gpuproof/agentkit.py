@@ -22,6 +22,7 @@ import base64
 import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import time
@@ -163,6 +164,79 @@ def run_challenge(ch: dict, reps: int = 10) -> dict:
             "tflops": round(flops / (ms / 1000) / 1e12, 2), "device": device}
 
 
+# ---------------- hardware attestation (level 4) ----------------
+# Must run INSIDE a confidential VM (AMD SEV-SNP or Intel TDX) with the GPU in NVIDIA CC mode.
+
+ATTEST_DOMAIN = b"gpuproof-attest-v1"
+TSM_ROOT = os.environ.get("GPUPROOF_TSM_ROOT", "/sys/kernel/config/tsm/report")
+SNP_CERT_GUIDS = {"63da758d-e664-4564-adc5-f4b93be8accd": "VCEK", "a8074bc2-a25a-483e-aae6-39c045a0b8a1": "VLEK"}
+
+
+def attest_binding(nonce: bytes, public_b64: str, gpu) -> bytes:
+    gpu_digest = hashlib.sha256(json.dumps(gpu or {}, sort_keys=True, separators=(",", ":")).encode()).digest()
+    return hashlib.sha512(ATTEST_DOMAIN + nonce + base64.b64decode(public_b64) + gpu_digest).digest()
+
+
+def collect_gpu_evidence(nonce_hex: str):
+    """GPU evidence via NVIDIA's local verifier package (pip install nv-local-gpu-verifier). None if not CC mode."""
+    try:
+        from verifier import cc_admin  # NVIDIA nvtrust
+    except ImportError:
+        return None
+    items = cc_admin.collect_gpu_evidence_remote(nonce_hex)
+    ev = [{"evidence": i["evidence"], "certificate": i["certificate"]} for i in items]
+    arch = items[0].get("arch", "HOPPER") if items else "HOPPER"
+    return {"arch": arch, "evidence_list": ev} if ev else None
+
+
+def snp_endorsement_from_auxblob(aux: bytes):
+    """Pull the VCEK/VLEK certificate out of the SNP extended-report certificate table (GHCB spec)."""
+    import uuid
+    off = 0
+    while off + 24 <= len(aux):
+        guid = str(uuid.UUID(bytes_le=aux[off:off + 16]))
+        start, length = struct.unpack_from("<II", aux, off + 16)
+        if guid == "00000000-0000-0000-0000-000000000000":
+            break
+        if guid in SNP_CERT_GUIDS and start + length <= len(aux):
+            return aux[start:start + length]
+        off += 24
+    return None
+
+
+def cpu_report(report_data: bytes, root: str = TSM_ROOT) -> dict:
+    """Ask the CPU for a signed report through Linux configfs-tsm (kernel 6.7+, SNP and TDX)."""
+    d = Path(root) / f"gpuproof-{os.getpid()}-{int(time.time() * 1000)}"
+    d.mkdir()
+    try:
+        (d / "inblob").write_bytes(report_data)
+        provider = (d / "provider").read_text().strip()
+        out = (d / "outblob").read_bytes()
+        aux = (d / "auxblob").read_bytes() if (d / "auxblob").exists() else b""
+    finally:
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+    res = {"provider": provider, "report": base64.b64encode(out).decode()}
+    if provider == "sev_guest" and aux:
+        cert = snp_endorsement_from_auxblob(aux)
+        if cert:
+            res["endorsement"] = base64.b64encode(cert).decode()
+    return res
+
+
+def build_attestation(challenge: dict, key: dict, *, gpu=None, cpu_fn=cpu_report) -> dict:
+    nonce_hex = challenge["nonce"]
+    if gpu is None:
+        gpu = collect_gpu_evidence(nonce_hex)
+    rd = attest_binding(bytes.fromhex(nonce_hex), key["public"], gpu)
+    cpu = cpu_fn(rd)
+    body = {"v": VERSION, "type": "gpuproof-attestation", "agent_id": key["agent_id"], "agent_public_key": key["public"],
+            "nonce": nonce_hex, "gpu": gpu, "cpu": cpu, "created": datetime.now(timezone.utc).isoformat()}
+    return sign(body, key["private"])
+
+
 # ---------------- sources ----------------
 
 def sample_nvidia_smi(header: bool, fields: str) -> str:
@@ -261,6 +335,20 @@ def cmd_challenge(a):
     print(f"{res['device']['name']}: {res['tflops']} TFLOPS -> {a.out}. Upload it in GPUProof.")
 
 
+def cmd_attest(a):
+    k = _load_key(_state_dir(a.dir))
+    ch = json.loads(Path(a.challenge).read_text())
+    if ch.get("agent_id") != k["agent_id"]:
+        sys.exit("This attestation challenge was issued to a different agent.")
+    try:
+        bundle = build_attestation(ch, k)
+    except FileNotFoundError:
+        sys.exit("No /sys/kernel/config/tsm/report: this machine is not a confidential VM (SEV-SNP or TDX, kernel 6.7+).")
+    Path(a.out).write_text(json.dumps(bundle))
+    gpus = len((bundle.get("gpu") or {}).get("evidence_list") or [])
+    print(f"CPU: {bundle['cpu']['provider']}, GPUs with evidence: {gpus} -> {a.out}. Upload it in GPUProof.")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="gpuproof_agent")
     p.add_argument("--dir", help="key and state folder (default ~/.gpuproof)")
@@ -274,8 +362,10 @@ def main(argv=None):
     c.add_argument("--url", help="DCGM exporter /metrics URL or sFlow-RT /metric/... URL")
     c.add_argument("--out", default="gpuproof_batches.jsonl")
     h = sub.add_parser("challenge"); h.add_argument("challenge"); h.add_argument("--out", default="challenge_result.json")
+    t = sub.add_parser("attest", help="hardware attestation inside a confidential VM")
+    t.add_argument("challenge"); t.add_argument("--out", default="attestation.json")
     a = p.parse_args(argv)
-    {"keygen": cmd_keygen, "collect": cmd_collect, "challenge": cmd_challenge}[a.cmd](a)
+    {"keygen": cmd_keygen, "collect": cmd_collect, "challenge": cmd_challenge, "attest": cmd_attest}[a.cmd](a)
 
 
 if __name__ == "__main__":
