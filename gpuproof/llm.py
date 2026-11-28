@@ -68,6 +68,20 @@ def estimate_input_tokens(*texts: str) -> int:
     return sum(len(t) for t in texts) // 3 + 16
 
 
+def parse_wait(text: str, retry_after: str | None) -> float | None:
+    """Seconds to wait from 'try again in 1h2m3.5s' style text, else the Retry-After header."""
+    m = re.search(r"try again in ((?:\d+h)?(?:\d+m)?(?:[\d.]+s)?)", text or "")
+    if m and m.group(1):
+        h = re.search(r"(\d+)h", m.group(1)); mi = re.search(r"(\d+)m(?!s)", m.group(1)); se = re.search(r"([\d.]+)s", m.group(1))
+        total = (int(h.group(1)) * 3600 if h else 0) + (int(mi.group(1)) * 60 if mi else 0) + (float(se.group(1)) if se else 0)
+        if total:
+            return total + 1
+    try:
+        return float(retry_after) if retry_after else None
+    except ValueError:
+        return None
+
+
 class Budget:
     """Persistent spend tracker. Thread safe. Saves after every call."""
 
@@ -152,6 +166,7 @@ class EmberClient:
         self.model = model
         self.prices = prices or (PRICE_IN, PRICE_CACHED, PRICE_OUT)
         self.reasoning_effort = reasoning_effort
+        self.max_wait = float(os.environ.get("GPUPROOF_AI_MAX_WAIT", "30"))  # seconds; scans can raise it
         self.tracer = Tracer(TRACE_DIR / trace_name)
         self.http = httpx.Client(base_url=base_url, timeout=timeout,
                                  headers={"Authorization": f"Bearer {api_key}"})
@@ -191,10 +206,17 @@ class EmberClient:
             if r.status_code in (429, 500, 502, 503, 504):
                 self.budget.release(held)
                 last_err = LLMError(f"HTTP {r.status_code}: {r.text[:300]}")
-                # Free tiers say how long to wait; honour it instead of failing.
-                m = re.search(r"try again in ([\d.]+)s", r.text)
-                wait = float(m.group(1)) + 1 if m else min(2 ** attempt + 1, 60)
-                time.sleep(float(r.headers.get("retry-after", wait)) if not m else wait)
+                # Free tiers say how long to wait ("try again in 5m6.72s"). Short waits are honoured;
+                # long ones (e.g. a daily token cap) fail fast with a clear message instead of hanging.
+                wait = parse_wait(r.text, r.headers.get("retry-after")) or min(2 ** attempt + 1, 60)
+                if wait > self.max_wait:
+                    self.tracer.log(task=task, model=self.model, system=system, user=user,
+                                    error=f"HTTP {r.status_code}: {r.text[:500]}")
+                    raise LLMError(f"The AI provider ({self.model}) is rate-limited for about "
+                                   f"{int(wait // 60)} min {int(wait % 60)} s"
+                                   + (" (daily token limit reached)" if "per day" in r.text else "")
+                                   + ". Try again later or switch provider (GPUPROOF_AI / COMPARE_MODEL).")
+                time.sleep(wait)
                 continue
             if r.status_code != 200:
                 self.budget.release(held)

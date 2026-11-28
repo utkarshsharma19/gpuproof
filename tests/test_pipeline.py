@@ -88,3 +88,11 @@ def test_market_deterministic_and_health_lowers_price(fleet):
     g = fleet[0]
     assert price_series(g, "healthy") == price_series(g, "healthy")
     assert stats(price_series(g, "failing", "buy"))["last"] < stats(price_series(g, "healthy", "buy"))["last"]
+
+
+def test_parse_rate_limit_wait():
+    from gpuproof.llm import parse_wait
+    assert parse_wait("Please try again in 5m6.72s. Need more", None) == pytest.approx(307.72)
+    assert parse_wait("try again in 8.055s", None) == pytest.approx(9.055)
+    assert parse_wait("try again in 1h2m", None) == 3721
+    assert parse_wait("no hint", "12") == 12.0 and parse_wait("", None) is None
