@@ -99,7 +99,8 @@ def _append(path: Path, row: dict):
 # ---------------- security plumbing ----------------
 
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-       "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+       "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; "
+       "object-src 'none'")
 
 
 @app.middleware("http")
@@ -141,26 +142,29 @@ def _model_error(e: Exception):
     raise HTTPException(422, str(e))
 
 
-# ---------------- pages ----------------
+# ---------------- pages (React build in web/dist) ----------------
 
-PAGES = {"/": "index.html", "/login": "login.html", "/dashboard": "dashboard.html",
-         "/owner": "owner.html", "/sla": "sla.html", "/legal": "legal.html"}
-
-
-for _path, _file in PAGES.items():
-    def _page(_f=_file):
-        return FileResponse(WEB / _f)
-    app.add_api_route(_path, _page, methods=["GET"], include_in_schema=False)
+DIST = WEB / "dist"
+PAGES = ["/", "/login", "/dashboard", "/owner", "/sla", "/legal", "/admin"]
 
 
-@app.get("/static/{name}")
-def static(name: str):
-    if "/" in name or ".." in name or not name.endswith((".js", ".css")):
+def _spa():
+    index = DIST / "index.html"
+    if not index.exists():
+        raise HTTPException(503, "Frontend not built. Run: cd frontend && npm install && npm run build")
+    return FileResponse(index)
+
+
+for _path in PAGES:
+    app.add_api_route(_path, _spa, methods=["GET"], include_in_schema=False)
+
+
+@app.get("/assets/{name}")
+def assets(name: str):
+    p = DIST / "assets" / name
+    if "/" in name or ".." in name or not p.is_file():
         raise HTTPException(404)
-    p = WEB / name
-    if not p.exists():
-        raise HTTPException(404)
-    return FileResponse(p)
+    return FileResponse(p, headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 # ---------------- auth ----------------

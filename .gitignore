@@ -9,3 +9,4 @@ traces/*.tmp
 .DS_Store
 data/*.db*
 data/demo_accounts.txt
+web/dist/
