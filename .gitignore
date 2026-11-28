@@ -2,11 +2,12 @@
 __pycache__/
 *.pyc
 .pytest_cache/
-data/*.jsonl
 traces/trace_mock.jsonl
 traces/*.tmp
 .env
 .DS_Store
-data/*.db*
-data/demo_accounts.txt
 web/dist/
+# all runtime data: database, keys, secrets, generated fleet, agent uploads
+data/
+*.pem.key
+frontend/node_modules/
