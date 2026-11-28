@@ -254,3 +254,43 @@ def test_agent_push_reports_and_analyze_all(srv):
     csv = owner.get("/api/reports/export?scope=mine&fmt=csv")
     assert csv.status_code == 200 and gid in csv.text and "attachment" in csv.headers["content-disposition"]
     assert TC(server.app).get("/api/reports?scope=mine").status_code == 401
+
+
+def test_agent_serve_assignments_signed(srv):
+    """The owner's machine checks in with a signed request and gets only its own rentals."""
+    import json, time
+    from gpuproof import agentkit as ak
+    from tests.test_verify import T0, csv_rows
+    server, TC, _ = srv
+    server.STORE.create_user("own8", "owner-pass-888", "owner"); server.STORE.create_user("ren8", "renter-pass-888", "renter")
+    owner, renter = login(srv, "own8", "owner-pass-888"), login(srv, "ren8", "renter-pass-888")
+    priv, pub = ak.new_keypair()
+    aid = owner.post("/api/owner/agents", headers=H, json={"public_key": pub, "label": "node1", "age_months": 3, "power_on_hours": 900,
+        "sla_id": "STD-24", "buy_usd": 900, "rent_per_hr": 0.3, "region": "tx", "attest": True}).json()["agent_id"]
+    b1 = ak.make_batch(private_b64=priv, public_b64=pub, seq=1, prev=ak.ZERO, source="nvidia-smi-csv", payload=csv_rows(T0, 20),
+                       live=True, created="2026-11-28T12:00:00+00:00", utc_offset=0)
+    gid = TC(server.app).post(f"/api/agents/{aid}/push", json={"batches": [b1]}, headers=H).json()["gpus"][0]["id"]
+    rid = renter.post(f"/api/gpus/{gid}/rent", json={"hours": 2}, headers=H).json()["id"]
+    sla = renter.get(f"/api/slas?").json()[0]
+    for c in (renter, owner):
+        c.post(f"/api/slas/{sla['id']}/sign", json={"terms_hash": sla["terms_hash"], "agree": True}, headers=H)
+    key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0b7pVqk3s0bqPz6l4yv0k8m3c0h1n2b3v4c5x6z7a ren8@laptop"
+    renter.post(f"/api/rentals/{rid}/ssh-keys", json={"key": key}, headers=H)
+    k = {"agent_id": aid, "private": priv, "public": pub}
+    signed = lambda extra=None: ak.sign({**(extra or {}), "agent_id": aid, "ts": int(time.time()), "nonce": __import__("os").urandom(12).hex()}, priv)
+    anon = TC(server.app)
+    body = signed()
+    got = anon.post(f"/api/agents/{aid}/assignments", json=body, headers=H).json()["assignments"]
+    a = next(x for x in got if x["rental"] == rid)
+    assert a["state"] == "active" and a["ssh_keys"] == [key] and "table inet gpuproof" in a["nft"] and a["user"].startswith("r")
+    assert anon.post(f"/api/agents/{aid}/assignments", json=body, headers=H).status_code == 401          # replayed
+    other_priv, _ = ak.new_keypair()
+    bad = ak.sign({"agent_id": aid, "ts": int(time.time()), "nonce": "f" * 24}, other_priv)
+    assert anon.post(f"/api/agents/{aid}/assignments", json=bad, headers=H).status_code == 401           # wrong key
+    old = ak.sign({"agent_id": aid, "ts": int(time.time()) - 600, "nonce": "e" * 24}, priv)
+    assert anon.post(f"/api/agents/{aid}/assignments", json=old, headers=H).status_code == 401           # stale
+    st = signed({"status": "provisioned", "host": "203.0.113.5", "port": 22})
+    assert anon.post(f"/api/agents/{aid}/assignments/{rid}/status", json=st, headers=H).status_code == 200
+    acc = renter.get(f"/api/rentals/{rid}").json()["access"]
+    assert acc["real"] and acc["ssh"] == f"ssh {a['user']}@203.0.113.5"
+    assert owner.get(f"/api/rentals/{rid}").json()["access"] is None      # the owner never sees the renter's access

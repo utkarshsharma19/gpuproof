@@ -72,11 +72,11 @@ def test_rental_lifecycle_cluster(app):
     assert alice.get(f"/api/rentals/{r['id']}").json()["state"] == "awaiting_sla"
     post(seller, f"/api/slas/{sla['id']}/sign", {"terms_hash": sla["terms_hash"], "agree": True})
     r = alice.get(f"/api/rentals/{r['id']}").json()
-    assert r["state"] == "active" and r["access"]["jupyter"] and r["access"]["ssh"] is None
+    assert r["state"] == "active" and r["access"]["real"] is False and r["access"]["ssh"] is None
     post(alice, f"/api/rentals/{r['id']}/ssh-keys", {"key": "not a key"}, code=422)
     key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0b7pVqk3s0bqPz6l4yv0k8m3c0h1n2b3v4c5x6z7a alice@laptop"
     r = post(alice, f"/api/rentals/{r['id']}/ssh-keys", {"key": key})
-    assert r["access"]["ssh"].startswith("ssh -p 2222") and r["access"]["ssh_keys"][0]["fingerprint"].startswith("SHA256:")
+    assert r["access"]["ssh"] is None and r["access"]["ssh_keys"][0]["fingerprint"].startswith("SHA256:")
     # the owner sees the rental but never the renter's access details
     o = seller.get(f"/api/rentals/{r['id']}").json()
     assert o["access"] is None and o["state"] == "active"

@@ -360,6 +360,143 @@ def cmd_challenge(a):
     print(f"{res['device']['name']}: {res['tflops']} TFLOPS -> {a.out}. Upload it in GPUProof.")
 
 
+# ---------------- serve: give renters real access, take it away when the rental ends ----------------
+# Runs as root on the owner's machine. The server sends DATA only (username, public keys, firewall rules,
+# end time). Every field is validated here and the agent runs its own fixed commands. It manages only its
+# own nftables table ("inet gpuproof"), never the owner's other rules, and always keeps SSH open from the
+# owner's admin network so the owner cannot be locked out.
+
+import re as _re
+
+USER_RE = _re.compile(r"^r[a-z0-9]{6,20}$")
+SSH_KEY_RE = _re.compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]{40,}={0,3}( [\x20-\x7e]{0,100})?$")
+CIDR_RE = _re.compile(r"^[0-9a-fA-F:.]+/\d{1,3}$")
+
+
+def signed_post(server: str, path: str, k: dict, body: dict) -> dict:
+    import urllib.request
+    msg = sign({**body, "agent_id": k["agent_id"], "ts": int(time.time()), "nonce": os.urandom(12).hex()}, k["private"])
+    req = urllib.request.Request(server.rstrip("/") + path, data=json.dumps(msg).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "X-GPUProof": "1"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read())
+
+
+def _run(cmd: list[str], inp: str | None = None, check=True) -> str:
+    r = subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=60)
+    if check and r.returncode != 0:
+        raise RuntimeError(f"{cmd[0]}: {r.stderr.strip()[:200]}")
+    return r.stdout
+
+
+def _firewall_text(nft: str, keep_ssh_from: list[str]) -> str:
+    """Our own table only. Replace the server's 'flush ruleset' with re-creating just this table."""
+    if "table inet gpuproof" not in nft or any(w in nft for w in ("include", "flush table ip ", "delete table ip ")):
+        raise ValueError("unexpected firewall text")
+    body = nft.replace("flush ruleset\n", "")
+    keep = "".join(f'    ip saddr {c} tcp dport 22 accept comment "owner-admin"\n' for c in keep_ssh_from)
+    body = body.replace('    iif "lo" accept\n', '    iif "lo" accept\n' + keep, 1)
+    return "table inet gpuproof {}\ndelete table inet gpuproof\n" + body
+
+
+def provision(a: dict, keep_ssh_from: list[str]) -> dict:
+    user = a["user"]
+    if not USER_RE.match(user):
+        raise ValueError("bad username from server")
+    keys = [x.strip() for x in a.get("ssh_keys", []) if SSH_KEY_RE.match(x.strip())]
+    if not keys:
+        raise ValueError("renter has not added an SSH key yet")
+    if _run(["id", "-u", user], check=False).strip() == "":
+        _run(["useradd", "-m", "-s", "/bin/bash", "-c", f"GPUProof renter {a['rental']}", user])
+    for grp in ("video", "render"):              # GPU device access, no admin rights
+        _run(["usermod", "-aG", grp, user], check=False)
+    home = Path(f"/home/{user}")
+    (home / ".ssh").mkdir(mode=0o700, exist_ok=True)
+    opts = "no-agent-forwarding,no-X11-forwarding"
+    (home / ".ssh" / "authorized_keys").write_text("".join(f"{opts} {k}\n" for k in keys))
+    _run(["chown", "-R", f"{user}:{user}", str(home / ".ssh")])
+    os.chmod(home / ".ssh" / "authorized_keys", 0o600)
+    if a.get("nft"):
+        _run(["nft", "-f", "-"], inp=_firewall_text(a["nft"], keep_ssh_from))
+    return {"user": user, "keys": len(keys)}
+
+
+def revoke(a: dict, keep_ssh_from: list[str]) -> None:
+    user = a["user"]
+    if not USER_RE.match(user):
+        raise ValueError("bad username")
+    _run(["pkill", "-KILL", "-u", user], check=False)          # end everything they were running
+    _run(["userdel", "-r", user], check=False)                 # remove the account and their files
+    if a.get("baseline_nft"):
+        _run(["nft", "-f", "-"], inp=_firewall_text(a["baseline_nft"], keep_ssh_from))
+    else:
+        _run(["nft", "delete", "table", "inet", "gpuproof"], check=False)
+
+
+def serve_once(server: str, k: dict, d: Path, keep_ssh_from: list[str], public_host: str, ssh_port: int) -> list[str]:
+    """One sync: apply new rentals, revoke ended or expired ones. Expiry is enforced locally even offline."""
+    state_f = d / "rentals_state.json"
+    state = json.loads(state_f.read_text()) if state_f.exists() else {}
+    log = []
+    try:
+        got = signed_post(server, f"/api/agents/{k['agent_id']}/assignments", k, {})["assignments"]
+    except Exception as e:
+        got = None
+        log.append(f"server unreachable ({e}); enforcing end times locally")
+    now = time.time()
+    if got is not None:
+        for a in got:
+            rid = a["rental"]
+            live = a["state"] == "active" and now < a["ends_at"]
+            if live and state.get(rid, {}).get("status") != "provisioned":
+                try:
+                    info = provision(a, keep_ssh_from)
+                    state[rid] = {**a, "status": "provisioned"}
+                    signed_post(server, f"/api/agents/{k['agent_id']}/assignments/{rid}/status", k,
+                                {"status": "provisioned", "user": info["user"], "host": public_host, "port": ssh_port})
+                    log.append(f"{rid}: access ready for {info['user']}")
+                except Exception as e:
+                    log.append(f"{rid}: not provisioned: {e}")
+                    signed_post(server, f"/api/agents/{k['agent_id']}/assignments/{rid}/status", k,
+                                {"status": "error", "detail": str(e)[:200]})
+            elif live and state.get(rid, {}).get("status") == "provisioned" and a.get("nft") != state[rid].get("nft"):
+                provision(a, keep_ssh_from)                     # renter changed rules or keys
+                state[rid] = {**a, "status": "provisioned"}
+                log.append(f"{rid}: access updated")
+            elif not live:
+                state.setdefault(rid, {**a, "status": "unknown"})
+                state[rid]["state"], state[rid]["ends_at"] = a["state"], min(a["ends_at"], now)
+    for rid, a in list(state.items()):
+        if a.get("status") == "provisioned" and (now >= a["ends_at"] or a.get("state") == "ended"):
+            revoke(a, keep_ssh_from)
+            a["status"] = "revoked"
+            log.append(f"{rid}: access removed ({'rental ended' if a.get('state') == 'ended' else 'time is up'})")
+            if got is not None:
+                try:
+                    signed_post(server, f"/api/agents/{k['agent_id']}/assignments/{rid}/status", k, {"status": "revoked"})
+                except Exception:
+                    pass
+    state_f.write_text(json.dumps(state))
+    os.chmod(state_f, 0o600)
+    return log
+
+
+def cmd_serve(a):
+    if os.geteuid() != 0:
+        sys.exit("serve must run as root (it creates renter accounts and sets the firewall).")
+    for c in a.keep_ssh_from:
+        if not CIDR_RE.match(c):
+            sys.exit(f"--keep-ssh-from must be a network like 203.0.113.0/24, got {c!r}")
+    d = _state_dir(a.dir)
+    k = _load_key(d)
+    while True:
+        for line in serve_once(a.server, k, d, a.keep_ssh_from, a.public_host, a.ssh_port):
+            print(line, file=sys.stderr)
+        if a.once:
+            break
+        time.sleep(a.interval)
+
+
 def cmd_attest(a):
     k = _load_key(_state_dir(a.dir))
     ch = json.loads(Path(a.challenge).read_text())
@@ -388,10 +525,19 @@ def main(argv=None):
     c.add_argument("--out", default="gpuproof_batches.jsonl")
     c.add_argument("--push", metavar="URL", help="also send each signed batch to this GPUProof server as it is made")
     h = sub.add_parser("challenge"); h.add_argument("challenge"); h.add_argument("--out", default="challenge_result.json")
+    sv = sub.add_parser("serve", help="give renters real access on this machine (run as root)")
+    sv.add_argument("--server", required=True, help="GPUProof address, e.g. https://gpuproof.example.com")
+    sv.add_argument("--public-host", required=True, help="address renters SSH to (this machine)")
+    sv.add_argument("--ssh-port", type=int, default=22)
+    sv.add_argument("--keep-ssh-from", action="append", required=True, metavar="CIDR",
+                    help="owner's admin network; SSH from here is never blocked (repeatable)")
+    sv.add_argument("--interval", type=float, default=20)
+    sv.add_argument("--once", action="store_true")
     t = sub.add_parser("attest", help="hardware attestation inside a confidential VM")
     t.add_argument("challenge"); t.add_argument("--out", default="attestation.json")
     a = p.parse_args(argv)
-    {"keygen": cmd_keygen, "collect": cmd_collect, "challenge": cmd_challenge, "attest": cmd_attest}[a.cmd](a)
+    {"keygen": cmd_keygen, "collect": cmd_collect, "challenge": cmd_challenge, "attest": cmd_attest,
+     "serve": cmd_serve}[a.cmd](a)
 
 
 if __name__ == "__main__":

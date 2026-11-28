@@ -12,6 +12,7 @@ Ember is called only when GPUPROOF_LIVE=1. Otherwise the free mock runs and the 
 from __future__ import annotations
 
 import base64
+import re
 import hashlib
 import json
 import os
@@ -651,11 +652,20 @@ def _rental_out(r: dict, viewer: dict | None = None) -> dict:
     is_renter = viewer is not None and viewer["id"] == r["renter_id"]
     keys = json.loads(r["ssh_keys"])
     access = None
+    real = json.loads(r["access"]) if r.get("access") else None
     if r["status"] == "active" and (is_renter or (viewer and viewer["role"] == "admin")):
-        host = f"{r['id']}.demo.gpuproof.invalid"
-        access = {"ssh": f"ssh -p 2222 gpuproof@{host}" if keys else None, "jupyter": f"https://{host}/lab",
-                  "ssh_keys": [{"fingerprint": k["fingerprint"], "comment": k["comment"]} for k in keys],
-                  "note": "Demo access details. No real machine is behind this host name."}
+        if real and real.get("status") == "provisioned":
+            port = f" -p {real['port']}" if real.get("port") and int(real["port"]) != 22 else ""
+            access = {"ssh": f"ssh{port} {real['user']}@{real['host']}", "jupyter": None, "real": True,
+                      "ssh_keys": [{"fingerprint": k["fingerprint"], "comment": k["comment"]} for k in keys],
+                      "note": f"Real access set up by the owner's machine at {time.strftime('%H:%M', time.localtime(real['time']))}. "
+                              "Log in with the private key that matches the public key you added. It is removed when the rental ends."}
+        else:
+            access = {"ssh": None, "jupyter": None, "real": False,
+                      "ssh_keys": [{"fingerprint": k["fingerprint"], "comment": k["comment"]} for k in keys],
+                      "note": ("Add your SSH public key; " if not keys else "") +
+                              ("The owner's machine has not set up your access yet (it checks in every ~20 s)." if not real
+                               else f"The owner's machine reported a problem: {real.get('detail', 'unknown')}")}
     inc = STORE.q("SELECT * FROM incidents WHERE rental_id=? ORDER BY opened DESC", (r["id"],))
     last = json.loads(sla["last_check"]) if sla and sla["last_check"] else None
     nt = json.loads(r["network_test"]) if r["network_test"] else None
@@ -2330,3 +2340,76 @@ def owner_onboard(request: Request, user=Depends(need_owner)):
         raise HTTPException(409, f"Stripe: {str(e)[:300]}")
     STORE.audit(user["id"], "payout_onboarding", account=acct)
     return {"url": url, "account": acct}
+
+
+# ---------------- agent serve: real renter access on the owner's machine ----------------
+
+class AgentSigned(BaseModel):
+    model_config = {"extra": "allow"}
+    agent_id: str
+    ts: int
+    nonce: str = Field(min_length=16, max_length=64)
+    sig: str
+
+
+def _verify_agent_request(aid: str, body: dict) -> dict:
+    a = STORE.q("SELECT * FROM agents WHERE agent_id=?", (aid,), one=True)
+    if not a or body.get("agent_id") != aid:
+        raise HTTPException(404, "Agent not enrolled.")
+    if abs(time.time() - int(body.get("ts", 0))) > 120:
+        raise HTTPException(401, "Request too old or clock is wrong.")
+    if not __import__("gpuproof.agentkit", fromlist=["verify_sig"]).verify_sig(body, a["public_key"]):
+        raise HTTPException(401, "Bad agent signature.")
+    STORE.q("DELETE FROM agent_nonces WHERE time < ?", (time.time() - 600,))
+    if STORE.execute("INSERT OR IGNORE INTO agent_nonces(nonce,time) VALUES(?,?)", (body["nonce"], time.time())) != 1:
+        raise HTTPException(401, "Replayed request.")
+    return a
+
+
+def _renter_user(rid: str) -> str:
+    return "r" + re.sub(r"[^a-z0-9]", "", rid.lower().replace("rent-", ""))[:12]
+
+
+@app.post("/api/agents/{aid}/assignments")
+def agent_assignments(aid: str, body: AgentSigned):
+    """What this machine must do now: set up access for live rentals of its GPUs, remove it for ended ones."""
+    a = _verify_agent_request(aid, body.model_dump())
+    mine = set(json.loads(a["gpu_ids"]))
+    out = []
+    for r in STORE.q("SELECT * FROM rentals WHERE status IN ('active','ended') AND (ended IS NULL OR ended > ?)",
+                     (time.time() - 86400,)):
+        gids = set(json.loads(r["gpu_ids"]) or [r["gpu_id"]])
+        if not gids & mine:
+            continue
+        owner_rules = _rental_owner_rules(r)
+        pol = effective_policy(owner_rules, [Rule(**x) for x in json.loads(r["renter_rules"])])
+        out.append({"rental": r["id"], "state": r["status"], "user": _renter_user(r["id"]),
+                    "ssh_keys": [k["key"] for k in json.loads(r["ssh_keys"])],
+                    "ends_at": (r["activated"] or time.time()) + r["hours"] * 3600 if r["status"] == "active" else (r["ended"] or time.time()),
+                    "nft": compile_nft(pol["rules"])["text"],
+                    "baseline_nft": compile_nft(effective_policy(owner_rules, [])["rules"])["text"]})
+    return {"assignments": out}
+
+
+class AgentStatus(AgentSigned):
+    status: str = Field(pattern="^(provisioned|revoked|error)$")
+
+
+@app.post("/api/agents/{aid}/assignments/{rid}/status")
+def agent_assignment_status(aid: str, rid: str, body: AgentStatus):
+    a = _verify_agent_request(aid, body.model_dump())
+    r = STORE.q("SELECT * FROM rentals WHERE id=?", (rid,), one=True)
+    if not r or not (set(json.loads(r["gpu_ids"]) or [r["gpu_id"]]) & set(json.loads(a["gpu_ids"]))):
+        raise HTTPException(404, "Not this machine's rental.")
+    b = body.model_dump()
+    info = {"status": b["status"], "time": time.time(), "agent": aid}
+    if b["status"] == "provisioned":
+        host = str(b.get("host", ""))[:120]
+        if not re.fullmatch(r"[A-Za-z0-9.\-:]+", host):
+            raise HTTPException(422, "Bad host.")
+        info |= {"user": _renter_user(rid), "host": host, "port": int(b.get("port", 22))}
+    elif b["status"] == "error":
+        info["detail"] = str(b.get("detail", ""))[:200]
+    STORE.q("UPDATE rentals SET access=? WHERE id=?", (json.dumps(info), rid))
+    STORE.audit(None, f"access_{b['status']}", rental=rid, agent=aid)
+    return {"ok": True}

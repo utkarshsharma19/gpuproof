@@ -102,18 +102,20 @@ function AccessCard({ r, onChange }: { r: RentalFull; onChange: (r: RentalFull) 
     <Callout tone="info">{r.state === "ended" ? "This rental has ended. Access is closed." : "Access details appear here once both sides sign the SLA."}</Callout></Card>;
   const a = r.access!;
   return (
-    <Card title={<span className="row" style={{ gap: 8 }}><Terminal size={16} />Your access</span>} right={<Badge tone="info">demo hosts</Badge>}>
+    <Card title={<span className="row" style={{ gap: 8 }}><Terminal size={16} />Your access</span>}
+      right={a.real ? <Badge tone="good">live on the owner's machine</Badge> : <Badge tone="warn">waiting for the machine</Badge>}>
       <div className="stack" style={{ gap: 14 }}>
         <div className="field"><span>SSH</span>
           {a.ssh ? <div className="row"><code className="code" style={{ flex: 1 }}>{a.ssh}</code><button className="btn sm" onClick={() => copy(a.ssh!)}><Copy size={13} /></button></div>
-            : <div className="small muted">Add your SSH public key below to get an SSH command.</div>}</div>
-        <div className="field"><span>Jupyter</span><div className="row"><code className="code" style={{ flex: 1 }}>{a.jupyter}</code><button className="btn sm" onClick={() => copy(a.jupyter)}><Copy size={13} /></button></div></div>
+            : <div className="small muted">{a.note}</div>}
+          {a.ssh && <div className="small faint">Use the private key that matches the public key you added: <span className="mono">ssh -i ~/.ssh/id_ed25519 …</span>. You get a normal user account with GPU access, no admin rights. It is removed when the rental ends.</div>}</div>
+        {a.jupyter && <div className="field"><span>Jupyter</span><div className="row"><code className="code" style={{ flex: 1 }}>{a.jupyter}</code><button className="btn sm" onClick={() => copy(a.jupyter!)}><Copy size={13} /></button></div></div>}
         <div className="field"><span>SSH keys</span>
           {a.ssh_keys.map(k => <div key={k.fingerprint} className="small mono muted"><KeyRound size={12} /> {k.fingerprint} {k.comment}</div>)}
           <div className="row"><input className="input mono" placeholder="ssh-ed25519 AAAA… you@laptop" value={key} onChange={e => setKey(e.target.value)} />
             <button className="btn" disabled={!key.trim() || add.busy} onClick={() => add.run()}><Plus size={14} />Add</button></div>
           <ErrorText error={add.error} /></div>
-        <div className="faint small">{a.note}</div>
+        {a.real && <div className="faint small">{a.note}</div>}
         <hr className="sep" style={{ margin: 0 }} />
         <div className="row">
           <input className="input num" style={{ width: 80 }} type="number" min={1} value={extra} onChange={e => setExtra(+e.target.value || 1)} aria-label="Hours to add" />

@@ -255,6 +255,7 @@ function AgentsView({ onChange }: { onChange: () => void }) {
             <li>Run <code className="mono">python gpuproof_agent.py keygen</code> and paste the public key below.</li>
             <li>Run <code className="mono">python gpuproof_agent.py collect --minutes 60</code>, then upload <code className="mono">gpuproof_batches.jsonl</code>.</li>
             <li>Optional, for level 3: issue a challenge, run <code className="mono">python gpuproof_agent.py challenge challenge.json</code> on the GPU, upload the result.</li>
+            <li>To give renters real access, run as root: <code className="mono">sudo python gpuproof_agent.py serve --server {location.origin} --public-host &lt;this machine's address&gt; --keep-ssh-from &lt;your admin network&gt;</code>. It creates each renter's account with their SSH key, applies the agreed firewall, and removes everything when the rental ends — even if GPUProof is offline.</li>
           </ol>
         </div>
       </Card>

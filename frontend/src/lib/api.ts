@@ -147,7 +147,7 @@ export interface RentalFull {
   state: "awaiting_sla" | "active" | "ended"; usage: { hours_used: number; hours_left: number; cost_so_far: number; ends_at: number | null };
   gpus: GpuState[]; renter_rules: Rule[]; renter_text: string;
   sla: { id: string; status: string; compliance: string | null; credit_pct: number | null } | null;
-  access: { ssh: string | null; jupyter: string; ssh_keys: { fingerprint: string; comment: string }[]; note: string } | null;
+  access: { ssh: string | null; jupyter: string | null; real: boolean; ssh_keys: { fingerprint: string; comment: string }[]; note: string } | null;
   incidents: Incident[]; network_test: { mode: string; ok: boolean | null; passed: number; total: number; time?: number } | null;
 }
 export interface DealEvent { time: number; by: string; action: string; note: string; amount?: number }
