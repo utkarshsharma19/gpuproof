@@ -167,10 +167,11 @@ def _model_error(e: Exception):
 # ---------------- pages (React build in web/dist) ----------------
 
 DIST = WEB / "dist"
-PAGES = ["/", "/login", "/dashboard", "/owner", "/sla", "/legal", "/admin"]
+PAGES = ["/", "/login", "/dashboard", "/owner", "/sla", "/legal", "/admin", "/clusters", "/clusters/{x}",
+         "/rentals", "/rentals/{x}", "/deals", "/deals/{x}"]
 
 
-def _spa():
+def _spa(x: str | None = None):
     index = DIST / "index.html"
     if not index.exists():
         raise HTTPException(503, "Frontend not built. Run: cd frontend && npm install && npm run build")

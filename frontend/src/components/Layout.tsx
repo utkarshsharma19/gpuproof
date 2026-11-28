@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Activity, FileSignature, FlaskConical, LayoutDashboard, LogIn, LogOut, Scale, Server, ShieldCheck, Store } from "lucide-react";
+import { Activity, Boxes, FileSignature, FlaskConical, Handshake, LayoutDashboard, LogIn, LogOut, Scale, Server, ShieldCheck, Store, Timer } from "lucide-react";
 import { api, type Meta, type Spend } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -38,10 +38,16 @@ export function Shell() {
       <aside className="sidebar">
         <Link to="/" className="logo" style={{ textDecoration: "none" }}><span className="logo-mark"><ShieldCheck size={17} /></span>GPUProof</Link>
         <div className="nav-section">Marketplace</div>
-        {item("/", "Market", Store)}
-        {user && item("/dashboard", "Dashboard", LayoutDashboard)}
-        {user && item("/sla", "SLAs", FileSignature)}
-        {(user?.role === "owner" || user?.role === "admin") && <>
+        {item("/", "GPUs", Store)}
+        {item("/clusters", "Clusters", Boxes)}
+        {user && <>
+          <div className="nav-section">My activity</div>
+          {item("/dashboard", "Dashboard", LayoutDashboard)}
+          {item("/rentals", "Rentals", Timer)}
+          {item("/deals", "Deals", Handshake)}
+          {item("/sla", "SLAs", FileSignature)}
+        </>}
+        {(user?.owner_ref || user?.role === "admin") && <>
           <div className="nav-section">Owner</div>
           {item("/owner", "My GPUs", Server)}
         </>}
@@ -58,7 +64,7 @@ export function Shell() {
                 <span className="avatar">{user.username[0]?.toUpperCase()}</span>
                 <div style={{ minWidth: 0 }}>
                   <div style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis" }}>{user.username}</div>
-                  <div className="faint small" style={{ textTransform: "capitalize" }}>{user.role}{user.owner_ref ? ` · ${user.owner_ref}` : ""}</div>
+                  <div className="faint small"><span style={{ textTransform: "capitalize" }}>{user.role}</span>{user.owner_ref ? ` · ${user.owner_ref}` : ""}</div>
                 </div>
               </div>
               <button className="btn ghost sm" onClick={async () => { await logout(); nav("/"); }}><LogOut size={14} />Log out</button>

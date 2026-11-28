@@ -8,7 +8,7 @@ export interface PriceStats { open: number; last: number; high: number; low: num
 export interface ListingRow {
   id: string; model: string; region: string; owner: string; age_months: number;
   verdict: Verdict | null; score: number | null; fit_for: string[]; synthetic: boolean;
-  second_opinion_disagrees: boolean; price: PriceStats; spark: number[];
+  second_opinion_disagrees: boolean; price: PriceStats; spark: number[]; level: number | null;
 }
 export interface Evidence { ref: string; value: number; verified?: boolean }
 export interface Issue { category: string; severity: string; claim: string; evidence: Evidence[] }
@@ -30,6 +30,7 @@ export interface GpuDetail {
   sla_id: string; sla_text: string; days: Day[]; events: GpuEvent[]; report: Report | null;
   synthetic: boolean; not_measured: string[]; collected: { from: string; to: string; samples: number } | null;
   series: { rent: number[]; buy: number[] }; stats: { rent: PriceStats; buy: PriceStats }; renter_scope: Scope;
+  verification: Verification | null;
 }
 export interface Rule {
   id: string; party: string; action: "allow" | "deny"; direction: "inbound" | "outbound";
@@ -64,7 +65,8 @@ export interface Sla {
   terms: Terms; terms_hash: string; owner_signed: number | null; renter_signed: number | null;
   status: "draft" | "proposed" | "active"; health: { verdict: Verdict; score: number } | null; last_check: SlaCheck | null;
 }
-export interface OwnerGpu extends ListingRow { rentals: number; rental_income: number }
+export interface OwnerGpu extends ListingRow { rentals: number; rental_income: number;
+  current: { rental: string; renter: string; state: string } | null; busy: string | null; cluster: string | null }
 export interface Earnings {
   months: number; best: string; note: string;
   series: { lend: number[]; sell_now: number[]; lend_then_sell: number[]; idle: number[] };
@@ -101,3 +103,58 @@ export const fmtMoney = (v: number | null | undefined, rent = false) => {
 };
 export const fmtPct = (v: number) => `${v > 0 ? "+" : ""}${v.toFixed(2)}%`;
 export const fmtTime = (t: number | null | undefined) => (t ? new Date(t * 1000).toLocaleString() : "–");
+
+// ---------- verification, clusters, rentals, deals ----------
+export interface Check { check: string; status: "pass" | "warn" | "fail"; detail: string }
+export interface Verification {
+  level: number; text: string; agent_id: string; batches: number; chain_ok: boolean; checks: Check[];
+  challenge: { ok: boolean; checks: Check[]; tflops: number; device: { name?: string; backend?: string }; time: number } | null;
+  first: string; last: string;
+}
+export interface GpuState { id: string; model: string; verdict: Verdict | null; score: number | null; level: number | null; synthetic: boolean }
+export interface ClusterGpuRow { id: string; node: string; verdict: Verdict | null; score: number | null; issues: string[]; status: "available" | "busy" | "sold"; level: number | null }
+export interface ClusterFinding { severity: string; text: string; ref?: string; value?: number }
+export interface NodeRow { id: string; gpus: number; min_score: number | null; failing: number; usable_for_training: boolean;
+  fabric: { node: string; verdict: string; findings: ClusterFinding[] } }
+export interface ClusterReport {
+  verdict: Verdict; score: number | null; gpus: number; nodes: number; counts: Record<Verdict, number>; unscanned: number;
+  weakest_gpu: ClusterGpuRow | null; p10_score: number; fabric_ratio: number; fabric_verdict: string; training_at_scale: boolean;
+  usable_gpus: number; usable_nodes: string[]; findings: ClusterFinding[]; node_rows: NodeRow[]; gpu_rows: ClusterGpuRow[]; summary: string;
+}
+export interface Lot { gpus: number; total: number; per_gpu: number }
+export interface ClusterSummary {
+  id: string; name: string; model: string; owner: string; region: string; synthetic: boolean; available: number; sold: number;
+  rent_per_gpu_hr: number | null; buy_all_available: Lot; listing: { for_rent: boolean; for_sale: boolean };
+  verdict: Verdict; score: number | null; gpus: number; nodes: number; counts: Record<Verdict, number>;
+  training_at_scale: boolean; usable_gpus: number; fabric: string; fabric_ratio: number;
+}
+export interface ClusterDetail extends Omit<ClusterSummary, "fabric" | "verdict" | "score" | "gpus" | "nodes" | "counts" | "training_at_scale" | "usable_gpus" | "fabric_ratio"> {
+  fabric: { kind: string; expected_busbw_gbps: number; measured_busbw_gbps: number; test: string };
+  report: ClusterReport; nodes: { id: string; gpus: string[]; fabric_days: Record<string, number>[] }[];
+}
+export interface Incident { id: string; opened: number; text: string; acknowledged: number | null; resolved: number | null;
+  owner_note: string; response_deadline: number; late: boolean; status: "open" | "acknowledged" | "resolved" }
+export interface Probe { direction: string; proto: string; port: number | null; ip: string; expect: string; got: string | null; status: string; decided_by: string; why: string }
+export interface NetTest { mode: "docker" | "simulated"; ok: boolean | null; passed: number; total: number; probes: Probe[]; nftables: string; skipped: string[]; seconds?: number; note?: string; time?: number }
+export interface RentalFull {
+  id: string; gpu: string; gpu_ids: string[]; cluster_id: string | null; owner: string; renter: string; hours: number;
+  rate_per_hr: number; total_usd: number; created: number; activated: number | null; ended: number | null; end_reason: string | null;
+  state: "awaiting_sla" | "active" | "ended"; usage: { hours_used: number; hours_left: number; cost_so_far: number; ends_at: number | null };
+  gpus: GpuState[]; renter_rules: Rule[]; renter_text: string;
+  sla: { id: string; status: string; compliance: string | null; credit_pct: number | null } | null;
+  access: { ssh: string | null; jupyter: string; ssh_keys: { fingerprint: string; comment: string }[]; note: string } | null;
+  incidents: Incident[]; network_test: { mode: string; ok: boolean | null; passed: number; total: number; time?: number } | null;
+}
+export interface DealEvent { time: number; by: string; action: string; note: string; amount?: number }
+export interface Deal {
+  id: string; kind: "gpu" | "cluster"; gpu_ids: string[]; cluster_id: string | null; seller_ref: string; buyer: string;
+  asking: number; offer: number; price: number | null; status: string; created: number; updated: number;
+  inspection: { ok: boolean; problems: string[]; snapshot: { hash: string; gpus: Record<string, { verdict: Verdict | null; score: number | null; level: number | null }> }; note: string } | null;
+  delivery: { ok: boolean; worse: { gpu: string; before: string; now: string | null; why: string }[] } | null;
+  shipping: { note: string; time: number } | null; history: DealEvent[]; you_are: "buyer" | "seller" | "admin"; gpus: GpuState[]; note: string;
+}
+export interface Agent {
+  agent_id: string; label: string; created: number; batches: number; gpu_ids: string[]; level: number;
+  verification: Verification | null; challenge: Verification["challenge"]; meta: Record<string, string | number>;
+}
+export interface RenterRow { renter: string; rentals: RentalFull[]; gpus: string[]; income: number; gpu_hours: number; open_incidents: number; late_incidents: number; active: number }

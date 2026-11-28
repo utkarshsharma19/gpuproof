@@ -13,13 +13,17 @@ import Owner from "./pages/Owner";
 import SlaPage from "./pages/Sla";
 import Admin from "./pages/Admin";
 import Legal from "./pages/Legal";
+import { ClusterList, ClusterPage } from "./pages/Clusters";
+import { RentalPage, RentalsList } from "./pages/Rental";
+import { DealPage, DealsList } from "./pages/Deals";
 
-function RequireRole({ roles, children }: { roles?: Role[]; children: ReactNode }) {
+function RequireRole({ roles, owner, children }: { roles?: Role[]; owner?: boolean; children: ReactNode }) {
   const { user, loading } = useAuth();
   const loc = useLocation();
   if (loading) return <div className="content"><Skeleton /></div>;
   if (!user) return <Navigate to={`/login?next=${encodeURIComponent(loc.pathname)}`} replace />;
   if (roles && !roles.includes(user.role)) return <Navigate to="/dashboard" replace />;
+  if (owner && !user.owner_ref && user.role !== "admin") return <Navigate to="/dashboard" replace />;
   return <>{children}</>;
 }
 
@@ -32,9 +36,15 @@ createRoot(document.getElementById("root")!).render(
           <Route element={<Shell />}>
             <Route path="/" element={<Market />} />
             <Route path="/legal" element={<Legal />} />
+            <Route path="/clusters" element={<ClusterList />} />
+            <Route path="/clusters/:id" element={<ClusterPage />} />
+            <Route path="/rentals" element={<RequireRole><RentalsList /></RequireRole>} />
+            <Route path="/rentals/:id" element={<RequireRole><RentalPage /></RequireRole>} />
+            <Route path="/deals" element={<RequireRole><DealsList /></RequireRole>} />
+            <Route path="/deals/:id" element={<RequireRole><DealPage /></RequireRole>} />
             <Route path="/dashboard" element={<RequireRole><Dashboard /></RequireRole>} />
             <Route path="/sla" element={<RequireRole><SlaPage /></RequireRole>} />
-            <Route path="/owner" element={<RequireRole roles={["owner", "admin"]}><Owner /></RequireRole>} />
+            <Route path="/owner" element={<RequireRole owner><Owner /></RequireRole>} />
             <Route path="/admin" element={<RequireRole roles={["admin"]}><Admin /></RequireRole>} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Route>

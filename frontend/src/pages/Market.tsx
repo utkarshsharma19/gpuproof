@@ -1,18 +1,17 @@
 import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Flag, ShoppingCart, Timer, X } from "lucide-react";
-import { api, fmtMoney, fmtPct, type GpuDetail, type ListingRow, type Meta, type Rental } from "../lib/api";
+import { api, fmtMoney, fmtPct, type Deal, type GpuDetail, type ListingRow, type Meta, type RentalFull } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useAction, useApi } from "../lib/hooks";
 import { Page } from "../components/Layout";
-import { Battery, Callout, Empty, ErrorText, Skeleton, VerdictBadge } from "../components/ui";
+import { Battery, CheckList, Callout, Empty, ErrorText, LevelBadge, Skeleton, VerdictBadge } from "../components/ui";
 import { LineChart, Sparkline } from "../components/charts";
 import { HealthReport, TelemetryTable } from "../components/HealthReport";
-import { RenterRules } from "../components/NetworkRules";
 
 type Mode = "rent" | "buy";
 const COLS: [string | null, string, string][] = [
-  ["id", "GPU", ""], ["model", "Model", ""], ["verdict", "Health", ""], ["health", "Battery", ""],
+  ["id", "GPU", ""], ["model", "Model", ""], ["verdict", "Health", ""], ["health", "Battery", ""], [null, "Data", ""],
   ["last", "Last", "r"], ["change", "30d", "r"], ["high", "30d high", "r"], ["low", "30d low", "r"],
   [null, "Trend", ""], ["region", "Region", ""], ["age", "Age", "r"],
 ];
@@ -76,6 +75,7 @@ export default function Market() {
                   <td>{r.model}</td>
                   <td><VerdictBadge v={r.verdict} />{r.second_opinion_disagrees && <Flag size={13} style={{ color: "var(--warn)", marginLeft: 6, verticalAlign: -2 }} aria-label="Second opinion disagrees" />}</td>
                   <td><Battery score={r.score} /></td>
+                  <td><LevelBadge level={r.level} synthetic={r.synthetic} /></td>
                   <td className="r num">{fmtMoney(r.price.last, mode === "rent")}</td>
                   <td className={`r num ${r.price.change_pct > 0 ? "up" : r.price.change_pct < 0 ? "down" : ""}`}>{fmtPct(r.price.change_pct)}</td>
                   <td className="r num muted">{fmtMoney(r.price.high, mode === "rent")}</td>
@@ -99,14 +99,13 @@ export default function Market() {
 
 function GpuDrawer({ id, mode, onClose }: { id: string; mode: Mode; onClose: () => void }) {
   const { user } = useAuth();
+  const nav = useNavigate();
   const { data: g, error } = useApi<GpuDetail>(`/api/gpus/${encodeURIComponent(id)}`);
   const [hours, setHours] = useState(24);
-  const [rental, setRental] = useState<Rental | null>(null);
-  const [order, setOrder] = useState<string | null>(null);
-  const rent = useAction(async () => setRental(await api<Rental>(`/api/gpus/${encodeURIComponent(id)}/rent`, { hours })));
-  const buy = useAction(async () => { const o = await api<{ id: string; price_usd: number; status: string }>(`/api/gpus/${encodeURIComponent(id)}/buy`, {}); setOrder(`Order ${o.id} for ${fmtMoney(o.price_usd)} — ${o.status}.`); });
+  const [offer, setOffer] = useState("");
+  const rent = useAction(async () => { const r = await api<RentalFull>(`/api/gpus/${encodeURIComponent(id)}/rent`, { hours }); nav(`/rentals/${r.id}`); });
+  const buy = useAction(async () => { const d = await api<Deal>("/api/deals", { gpu_id: id, offer: offer ? Number(offer) : undefined }); nav(`/deals/${d.id}`); });
   useEffect(() => { const k = (e: KeyboardEvent) => e.key === "Escape" && onClose(); addEventListener("keydown", k); return () => removeEventListener("keydown", k); }, [onClose]);
-  useEffect(() => { setRental(null); setOrder(null); }, [id]);
 
   const s = g?.stats[mode];
   const isRent = mode === "rent";
@@ -136,31 +135,35 @@ function GpuDrawer({ id, mode, onClose }: { id: string; mode: Mode; onClose: () 
             <div className="drawer-s"><div className="section-title">Health report</div><HealthReport report={g.report} gpu={g} /></div>
             <div className="drawer-s">
               <div className="section-title">{isRent ? "Rent" : "Buy"} · mock, no payment</div>
-              {!user ? <Callout tone="info"><Link to={`/login?next=/`}>Log in as a renter</Link> to {isRent ? "rent" : "buy"} this GPU.</Callout>
-                : user.role !== "renter" ? <Callout tone="info">Renting and buying need a renter account. Owners manage their GPUs under <Link to="/owner">My GPUs</Link>.</Callout>
-                : isRent ? (
+              {!user ? <Callout tone="info"><Link to={`/login?next=/`}>Log in</Link> to {isRent ? "rent" : "make an offer on"} this GPU.</Callout>
+                : user.owner_ref === g.listing.owner ? <Callout tone="info">This is your GPU. Manage it under <Link to="/owner">My GPUs</Link>.</Callout>
+                : isRent ? (user.role !== "renter" ? <Callout tone="info">Renting needs a renter account.</Callout> : (
                   <div className="stack">
                     <div className="row">
                       <input className="input num" type="number" min={1} max={2160} value={hours} onChange={e => setHours(+e.target.value || 1)} style={{ width: 100 }} aria-label="Hours" />
-                      <span className="muted">hours · {fmtMoney((s?.last ?? 0) * hours)} total</span>
-                      <button className="btn primary" disabled={rent.busy || !!rental} onClick={() => rent.run()}><Timer size={15} />Rent this GPU</button>
+                      <span className="muted">hours · {fmtMoney((s?.last ?? 0) * hours, true)} total</span>
+                      <button className="btn primary" disabled={rent.busy} onClick={() => rent.run()}><Timer size={15} />Rent this GPU</button>
                     </div>
+                    <div className="small muted">Next: both sides sign the auto-drafted SLA, then you get SSH and Jupyter access, set your network rules and can test them.</div>
                     <ErrorText error={rent.error} />
-                    {rental && (
-                      <>
-                        <Callout tone="good">Rental {rental.id} created: {rental.hours} h at {fmtMoney(rental.rate_per_hr, true)}/hr. An SLA was drafted from the listing — <Link to={`/sla?id=${rental.sla?.id}`}>review and sign it</Link>.</Callout>
-                        <div className="section-title" style={{ marginTop: 6 }}>Your network rules</div>
-                        <RenterRules rentalId={rental.id} scope={g.renter_scope} />
-                      </>
-                    )}
                   </div>
-                ) : (
+                )) : (
                   <div className="stack">
-                    <div className="row"><button className="btn primary" disabled={buy.busy || !!order} onClick={() => buy.run()}><ShoppingCart size={15} />Buy for {fmtMoney(s?.last)}</button></div>
-                    <ErrorText error={buy.error} />{order && <Callout tone="good">{order}</Callout>}
+                    <div className="row"><span className="small muted">Your offer (USD, blank = asking {fmtMoney(s?.last)})</span>
+                      <input className="input num" style={{ width: 140 }} type="number" min={1} value={offer} onChange={e => setOffer(e.target.value)} /></div>
+                    <div className="row"><button className="btn primary" disabled={buy.busy} onClick={() => buy.run()}><ShoppingCart size={15} />Send offer</button></div>
+                    <div className="small muted">Next: seller accepts or counters → automatic inspection snapshot → escrow → shipping → delivery check.</div>
+                    <ErrorText error={buy.error} />
                   </div>
                 )}
             </div>
+            {g.verification && (
+              <div className="drawer-s">
+                <div className="section-title">Telemetry verification · <LevelBadge level={g.verification.level} /></div>
+                <div className="small muted" style={{ marginBottom: 10 }}>{g.verification.text} {g.verification.batches} signed batches from agent <span className="mono">{g.verification.agent_id}</span>.</div>
+                <CheckList checks={g.verification.checks} />
+              </div>
+            )}
             <div className="drawer-s">
               <div className="section-title">Listing SLA</div>
               <div className="row" style={{ marginBottom: 10 }}>

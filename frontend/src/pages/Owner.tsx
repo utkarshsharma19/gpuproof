@@ -1,58 +1,94 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Activity, CircleDollarSign, FileUp, HeartPulse, History, Lock, Server, Shield, Upload } from "lucide-react";
-import { api, fmtMoney, fmtTime, type Earnings, type GpuDetail, type OwnerGpu, type Rule, type Scope } from "../lib/api";
+import { Activity, BadgeCheck, Boxes, CircleDollarSign, FileUp, HeartPulse, History, KeyRound, Lock, Server, Shield, Upload, Users, Zap } from "lucide-react";
+import { api, fmtMoney, fmtTime, type Agent, type ClusterSummary, type Earnings, type GpuDetail, type OwnerGpu, type RenterRow, type Rule, type Scope } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { useAction, useApi } from "../lib/hooks";
 import { Page } from "../components/Layout";
-import { Battery, Callout, Card, Empty, ErrorText, Skeleton, Stat, VerdictBadge } from "../components/ui";
+import { Battery, Callout, Card, CheckList, Empty, ErrorText, LevelBadge, Skeleton, Stat, StatusBadge, VerdictBadge } from "../components/ui";
 import { LineChart } from "../components/charts";
 import { HealthReport, TelemetryTable } from "../components/HealthReport";
 import { scopeText } from "../components/NetworkRules";
 
 type Tab = "health" | "security" | "earnings";
 
+type View = "fleet" | "renters" | "agents" | "clusters";
+
 export default function Owner() {
   const [params, setParams] = useSearchParams();
   const { data, reload } = useApi<{ owner: string; gpus: OwnerGpu[] }>("/api/owner/gpus");
+  const view = (params.get("view") as View) || "fleet";
   const selected = params.get("gpu");
   const tab = (params.get("tab") as Tab) || "health";
-  const uploading = params.get("upload") === "1";
-  const go = (p: Record<string, string>) => setParams(p);
+  const go = (p: Record<string, string>) => setParams({ view, ...p });
   const gpus = useMemo(() => [...(data?.gpus ?? [])].sort((a, b) => Number(a.synthetic) - Number(b.synthetic) || a.id.localeCompare(b.id)), [data]);
-  useEffect(() => { if (!selected && !uploading && gpus.length) go({ gpu: gpus[0].id, tab: "health" }); }, [gpus]); // eslint-disable-line
+  useEffect(() => { if (view === "fleet" && !selected && gpus.length) go({ gpu: gpus[0].id, tab: "health" }); }, [gpus, view]); // eslint-disable-line
 
   const income = gpus.reduce((a, g) => a + g.rental_income, 0);
   const avg = gpus.filter(g => g.score != null);
+  const views: [View, string, typeof Server][] = [["fleet", "Fleet", Server], ["renters", "Renters", Users], ["agents", "Verified agents", BadgeCheck], ["clusters", "Clusters", Boxes]];
   return (
-    <Page title="My GPUs" sub={data ? `Owner account ${data.owner}` : undefined}
-      actions={<button className="btn primary" onClick={() => go({ upload: "1" })}><Upload size={15} />Upload real telemetry</button>}>
+    <Page title="My GPUs" sub={data ? `Owner account ${data.owner}` : undefined}>
       <div className="grid g4">
-        <Stat label="GPUs listed" value={gpus.length} hint={`${gpus.filter(g => !g.synthetic).length} with real telemetry`} icon={<Server size={14} />} />
+        <Stat label="GPUs" value={gpus.length} hint={`${gpus.filter(g => !g.synthetic).length} verified by agent · ${gpus.filter(g => g.current).length} rented now`} icon={<Server size={14} />} />
         <Stat label="Average health" value={avg.length ? <Battery score={avg.reduce((a, g) => a + (g.score ?? 0), 0) / avg.length} /> : "–"} icon={<HeartPulse size={14} />} />
         <Stat label="Rentals" value={gpus.reduce((a, g) => a + g.rentals, 0)} icon={<Activity size={14} />} />
         <Stat label="Rental income (mock)" value={fmtMoney(income)} icon={<CircleDollarSign size={14} />} />
       </div>
-      <div className="grid g-side">
-        <Card title="Fleet" pad={false}>
-          {!data ? <div className="card-b"><Skeleton /></div> : gpus.length === 0 ? <Empty icon={<Server size={26} />} title="No GPUs yet">Upload a telemetry log to list your first GPU.</Empty> :
-            <div style={{ maxHeight: "calc(100vh - 300px)", overflowY: "auto" }}>
-              {gpus.map(g => (
-                <div key={g.id} className={`list-item ${g.id === selected ? "active" : ""}`} onClick={() => go({ gpu: g.id, tab })}>
-                  <Battery score={g.score} />
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ fontWeight: 550 }}>{g.model}</div>
-                    <div className="faint small mono">{g.id} {!g.synthetic && <span className="tag real">real</span>}</div>
-                  </div>
-                  <VerdictBadge v={g.verdict} />
-                </div>
-              ))}
-            </div>}
-        </Card>
-        {uploading ? <UploadPanel onDone={id => { reload(); go({ gpu: id, tab: "health" }); }} />
-          : selected ? <GpuPanel id={selected} tab={tab} setTab={t => go({ gpu: selected, tab: t })} onChange={reload} />
-          : <Card><Empty title="Pick a GPU" /></Card>}
+      <div className="seg" style={{ alignSelf: "flex-start" }}>
+        {views.map(([k, l, Icon]) => <button key={k} className={view === k ? "on" : ""} onClick={() => setParams({ view: k })}><Icon size={14} style={{ verticalAlign: -2, marginRight: 6 }} />{l}</button>)}
       </div>
+      {view === "renters" ? <RentersView /> : view === "agents" ? <AgentsView onChange={reload} /> : view === "clusters" ? <OwnerClusters gpus={gpus} onChange={reload} /> : (
+        <div className="grid g-side">
+          <Card title="Fleet" pad={false}>
+            {!data ? <div className="card-b"><Skeleton /></div> : gpus.length === 0 ? <Empty icon={<Server size={26} />} title="No GPUs yet">Enroll a verified agent to list your first GPU.</Empty> :
+              <div style={{ maxHeight: "calc(100vh - 330px)", overflowY: "auto" }}>
+                {gpus.map(g => (
+                  <div key={g.id} className={`list-item ${g.id === selected ? "active" : ""}`} onClick={() => go({ gpu: g.id, tab })}>
+                    <Battery score={g.score} />
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontWeight: 550 }}>{g.model}</div>
+                      <div className="faint small mono">{g.id}</div>
+                      <div className="small" style={{ color: g.current ? "var(--accent)" : "var(--text-3)" }}>
+                        {g.current ? <>In use by <b>{g.current.renter}</b>{g.current.state === "awaiting_sla" ? " (SLA pending)" : ""}</> : g.busy ? g.busy : "Idle"}</div>
+                    </div>
+                    <div className="stack" style={{ gap: 4, alignItems: "flex-end" }}><VerdictBadge v={g.verdict} /><LevelBadge level={g.level} synthetic={g.synthetic} /></div>
+                  </div>
+                ))}
+              </div>}
+          </Card>
+          {selected ? <GpuPanel id={selected} tab={tab} setTab={t => go({ gpu: selected, tab: t })} onChange={reload} /> : <Card><Empty title="Pick a GPU" /></Card>}
+        </div>
+      )}
     </Page>
+  );
+}
+
+function RentersView() {
+  const { data } = useApi<RenterRow[]>("/api/owner/renters");
+  if (!data) return <Skeleton rows={6} />;
+  if (!data.length) return <Card><Empty icon={<Users size={26} />} title="No renters yet">When someone rents your GPUs they show up here, with what they use and what they owe.</Empty></Card>;
+  return (
+    <div className="stack" style={{ gap: 16 }}>
+      {data.map(r => (
+        <Card key={r.renter} title={<span className="row" style={{ gap: 10 }}><span className="avatar">{r.renter[0]?.toUpperCase()}</span>{r.renter}</span>}
+          right={<span className="row small muted" style={{ gap: 14 }}><span>{r.active} active</span><span>{r.gpus.length} GPUs</span><span>{r.gpu_hours.toFixed(1)} GPU-hours</span><b className="num" style={{ color: "var(--text)" }}>{fmtMoney(r.income, true)}</b>
+            {r.open_incidents > 0 && <span className="badge bad">{r.open_incidents} open problem{r.open_incidents > 1 ? "s" : ""}</span>}</span>}>
+          <div className="table-wrap"><table className="tbl small">
+            <thead><tr><th>Rental</th><th>State</th><th>GPUs</th><th className="r">Used / booked</th><th className="r">Earned</th><th>SLA</th><th>Network test</th><th>Problems</th></tr></thead>
+            <tbody>{r.rentals.map(x => (
+              <tr key={x.id} className="clickable" onClick={() => (location.href = `/rentals/${x.id}`)}>
+                <td className="mono">{x.id}</td><td><StatusBadge s={x.state} /></td>
+                <td className="mono faint" style={{ whiteSpace: "normal", maxWidth: 260 }}>{x.gpu_ids.slice(0, 4).join(", ")}{x.gpu_ids.length > 4 ? ` +${x.gpu_ids.length - 4}` : ""}</td>
+                <td className="r num">{x.usage.hours_used.toFixed(1)} / {x.hours} h</td><td className="r num">{fmtMoney(x.usage.cost_so_far, true)}</td>
+                <td>{x.sla ? <StatusBadge s={x.sla.compliance ?? x.sla.status} /> : "–"}</td>
+                <td>{x.network_test ? `${x.network_test.passed}/${x.network_test.total}` : <span className="faint">not run</span>}</td>
+                <td>{x.incidents.filter(i => i.status !== "resolved").length || <span className="faint">none</span>}</td>
+              </tr>))}</tbody>
+          </table></div>
+        </Card>
+      ))}
+    </div>
   );
 }
 
@@ -202,50 +238,119 @@ function EarningsTab({ gid }: { gid: string }) {
 
 const SLA_TIERS = [["ENT-36", "Enterprise · 36-month warranty"], ["STD-24", "Standard · 24-month warranty"], ["BASIC-12", "Basic · 12-month warranty"]];
 
-function UploadPanel({ onDone }: { onDone: (id: string) => void }) {
-  const fmts = useApi<{ name: string; description: string }[]>("/api/ingest/formats");
-  const [files, setFiles] = useState<{ name: string; text: string }[]>([]);
-  const [m, setM] = useState({ age_months: 12, power_on_hours: 4000, sla_id: "STD-24", buy_usd: 1500, rent_per_hr: 0.35, region: "TX", attest: false });
-  const [result, setResult] = useState<{ id: string; model: string; source: string; days: number; events: number; not_measured: string[]; warnings: string[] }[] | null>(null);
-  const up = useAction(async () => setResult(await api("/api/owner/upload", { files, ...m })));
-  const pick = async (list: FileList | null) => {
-    if (!list) return;
-    const arr = await Promise.all([...list].slice(0, 4).map(async f => ({ name: f.name, text: await f.text() })));
-    setFiles(arr);
-  };
+function AgentsView({ onChange }: { onChange: () => void }) {
+  const { data: agents, reload } = useApi<Agent[]>("/api/owner/agents");
+  const [m, setM] = useState({ public_key: "", label: "", age_months: 12, power_on_hours: 4000, sla_id: "STD-24", buy_usd: 1500, rent_per_hr: 0.35, region: "TX", attest: false });
+  const enroll = useAction(async () => { await api("/api/owner/agents", m); setM({ ...m, public_key: "", label: "", attest: false }); reload(); });
   const set = (k: keyof typeof m, v: string | number | boolean) => setM(x => ({ ...x, [k]: v }));
   return (
-    <Card title={<span className="row" style={{ gap: 8 }}><FileUp size={16} />Upload real GPU telemetry</span>}>
-      <div className="stack" style={{ gap: 16 }}>
-        <Callout tone="info">
-          Collect logs on the GPU with <span className="mono">scripts/collect_gpu.sh</span> (nvidia-smi), DCGM exporter, sFlow (host-sflow NVML via sflowtool or sFlow-RT),
-          a kernel Xid log, or JSON lines. You can add up to 4 files — for example telemetry plus a kernel log — and they are merged. The format is detected automatically.
-        </Callout>
-        {fmts.data && <div className="row" style={{ gap: 6 }}>{fmts.data.map(f => <span key={f.name} className="tag" title={f.description}>{f.name}</span>)}</div>}
-        <label className="field"><span>Log files (max 5 MB total)</span>
-          <input className="input" style={{ paddingTop: 6 }} type="file" multiple accept=".csv,.log,.txt,.jsonl,.json,.prom" onChange={e => pick(e.target.files)} /></label>
-        {files.length > 0 && <div className="small muted">{files.map(f => `${f.name} (${Math.round(f.text.length / 1024)} KB)`).join(" · ")}</div>}
-        <div className="grid g3">
-          <label className="field"><span>Age (months)</span><input className="input num" type="number" min={0} value={m.age_months} onChange={e => set("age_months", +e.target.value)} /></label>
-          <label className="field"><span>Power-on hours</span><input className="input num" type="number" min={0} value={m.power_on_hours} onChange={e => set("power_on_hours", +e.target.value)} /></label>
-          <label className="field"><span>Region</span><input className="input" maxLength={8} value={m.region} onChange={e => set("region", e.target.value)} /></label>
-          <label className="field"><span>Sale price (USD)</span><input className="input num" type="number" min={0} value={m.buy_usd} onChange={e => set("buy_usd", +e.target.value)} /></label>
-          <label className="field"><span>Rent ($/hr)</span><input className="input num" type="number" min={0} step={0.01} value={m.rent_per_hr} onChange={e => set("rent_per_hr", +e.target.value)} /></label>
-          <label className="field"><span>Listing SLA</span><select className="input" value={m.sla_id} onChange={e => set("sla_id", e.target.value)}>{SLA_TIERS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+    <div className="stack" style={{ gap: 16 }}>
+      <Card title={<span className="row" style={{ gap: 8 }}><BadgeCheck size={16} />How listing works</span>}>
+        <div className="stack" style={{ gap: 10 }}>
+          <Callout tone="info">Real GPUs can only be listed through the GPUProof agent. It signs every batch of telemetry and chains it to the last one, so nothing can be edited, dropped or replayed afterwards. The platform then checks the numbers for consistency and can send a live GPU challenge.</Callout>
+          <ol className="small" style={{ margin: 0, paddingLeft: 20, lineHeight: 1.8 }}>
+            <li><a href="/api/agent/download">Download the agent</a> (one Python file) to the GPU machine. Free Colab or Kaggle GPUs work.</li>
+            <li>Run <code className="mono">python gpuproof_agent.py keygen</code> and paste the public key below.</li>
+            <li>Run <code className="mono">python gpuproof_agent.py collect --minutes 60</code>, then upload <code className="mono">gpuproof_batches.jsonl</code>.</li>
+            <li>Optional, for level 3: issue a challenge, run <code className="mono">python gpuproof_agent.py challenge challenge.json</code> on the GPU, upload the result.</li>
+          </ol>
         </div>
-        <label className="check"><input type="checkbox" checked={m.attest} onChange={e => set("attest", e.target.checked)} />
-          I own this GPU (or have permission), and I have the right to share this telemetry with GPUProof and renters for health and SLA checks.</label>
-        <div className="row"><button className="btn primary" disabled={up.busy || !files.length || !m.attest} onClick={() => up.run()}><Upload size={15} />{up.busy ? "Importing…" : "Import and list"}</button></div>
-        <ErrorText error={up.error} />
-        {result && result.map(r => (
-          <Callout key={r.id} tone="good">
-            <b>{r.model}</b> imported as <span className="mono">{r.id}</span> from {r.source}: {r.days} day(s), {r.events} error event(s).
-            {r.not_measured.length > 0 && <> Not measured: {r.not_measured.join(", ")}.</>}
-            {r.warnings.length > 0 && <div className="small faint" style={{ marginTop: 4 }}>{r.warnings.join(" ")}</div>}
-            <div style={{ marginTop: 8 }}><button className="btn sm" onClick={() => onDone(r.id)}>Open and run a health check</button></div>
-          </Callout>
-        ))}
+      </Card>
+      <Card title="Enroll a machine">
+        <div className="stack" style={{ gap: 14 }}>
+          <div className="grid g2">
+            <label className="field"><span>Agent public key</span><input className="input mono" value={m.public_key} onChange={e => set("public_key", e.target.value)} placeholder="from: python gpuproof_agent.py keygen" /></label>
+            <label className="field"><span>Name</span><input className="input" maxLength={60} value={m.label} onChange={e => set("label", e.target.value)} placeholder="e.g. rack-2 node-5" /></label>
+          </div>
+          <div className="grid g3">
+            <label className="field"><span>Age (months)</span><input className="input num" type="number" min={0} value={m.age_months} onChange={e => set("age_months", +e.target.value)} /></label>
+            <label className="field"><span>Power-on hours</span><input className="input num" type="number" min={0} value={m.power_on_hours} onChange={e => set("power_on_hours", +e.target.value)} /></label>
+            <label className="field"><span>Region</span><input className="input" maxLength={8} value={m.region} onChange={e => set("region", e.target.value)} /></label>
+            <label className="field"><span>Sale price per GPU (USD)</span><input className="input num" type="number" min={0} value={m.buy_usd} onChange={e => set("buy_usd", +e.target.value)} /></label>
+            <label className="field"><span>Rent per GPU ($/hr)</span><input className="input num" type="number" min={0} step={0.01} value={m.rent_per_hr} onChange={e => set("rent_per_hr", +e.target.value)} /></label>
+            <label className="field"><span>Listing SLA</span><select className="input" value={m.sla_id} onChange={e => set("sla_id", e.target.value)}>{SLA_TIERS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
+          </div>
+          <label className="check"><input type="checkbox" checked={m.attest} onChange={e => set("attest", e.target.checked)} />I own this machine (or have permission) and may share its telemetry with GPUProof and renters for health and SLA checks.</label>
+          <div><button className="btn primary" disabled={!m.public_key || !m.label || !m.attest || enroll.busy} onClick={() => enroll.run()}><KeyRound size={15} />Enroll agent</button></div>
+          <ErrorText error={enroll.error} />
+        </div>
+      </Card>
+      {agents?.map(a => <AgentCard key={a.agent_id} a={a} onChange={() => { reload(); onChange(); }} />)}
+    </div>
+  );
+}
+
+function AgentCard({ a, onChange }: { a: Agent; onChange: () => void }) {
+  const [upload, setUpload] = useState<{ ok: boolean; accepted: number; batches: { seq: number; ok: boolean; problems: string[] }[]; gpus: { id: string; level: number }[] } | null>(null);
+  const [chResult, setChResult] = useState<{ ok: boolean; checks: { check: string; status: string; detail: string }[] } | null>(null);
+  const up = useAction(async (f: File) => { setUpload(await api(`/api/owner/agents/${a.agent_id}/batches`, { text: await f.text() })); onChange(); });
+  const issue = useAction(async () => {
+    const ch = await api<object>(`/api/owner/agents/${a.agent_id}/challenge`, {});
+    const url = URL.createObjectURL(new Blob([JSON.stringify(ch, null, 1)], { type: "application/json" }));
+    const link = document.createElement("a"); link.href = url; link.download = "challenge.json"; link.click(); URL.revokeObjectURL(url);
+  });
+  const answer = useAction(async (f: File) => { setChResult(await api(`/api/owner/agents/${a.agent_id}/challenge-result`, { result: JSON.parse(await f.text()) })); onChange(); });
+  const v = a.verification;
+  return (
+    <Card title={<span className="row" style={{ gap: 10 }}>{a.label}<LevelBadge level={a.level} /></span>} right={<span className="mono faint small">{a.agent_id}</span>}>
+      <div className="stack" style={{ gap: 14 }}>
+        <div className="small muted">{a.batches} signed batches · {a.gpu_ids.length} GPU{a.gpu_ids.length === 1 ? "" : "s"} listed{v ? ` · data from ${new Date(v.first).toLocaleString()} to ${new Date(v.last).toLocaleString()}` : ""}</div>
+        <div className="row">
+          <label className="btn"><FileUp size={14} />Upload signed batches<input type="file" accept=".jsonl,.json" hidden onChange={e => e.target.files?.[0] && up.run(e.target.files[0])} /></label>
+          <button className="btn" disabled={!a.gpu_ids.length || issue.busy} onClick={() => issue.run()}><Zap size={14} />Get a challenge</button>
+          <label className="btn"><Upload size={14} />Upload challenge result<input type="file" accept=".json" hidden onChange={e => e.target.files?.[0] && answer.run(e.target.files[0])} /></label>
+        </div>
+        <ErrorText error={up.error || issue.error || answer.error} />
+        {upload && (upload.ok
+          ? <Callout tone="good">Accepted {upload.accepted} signed batches. Listed: {upload.gpus.map(g => `${g.id} (level ${g.level})`).join(", ")}.</Callout>
+          : <Callout tone="bad"><b>Rejected — nothing was listed.</b> {upload.batches.filter(b => !b.ok).map(b => `Batch #${b.seq}: ${b.problems.join("; ")}`).join(" ")}</Callout>)}
+        {chResult && <Callout tone={chResult.ok ? "good" : "bad"}>{chResult.ok ? "Challenge passed: level 3." : "Challenge failed."}</Callout>}
+        {chResult && <CheckList checks={chResult.checks} />}
+        {v && <div><div className="section-title">Consistency checks</div><CheckList checks={v.checks} /></div>}
+        {v?.challenge && <div className="small muted">Last challenge: {v.challenge.device?.name}, {v.challenge.tflops} TFLOPS, {fmtTime(v.challenge.time)}.</div>}
       </div>
     </Card>
+  );
+}
+
+function OwnerClusters({ gpus, onChange }: { gpus: OwnerGpu[]; onChange: () => void }) {
+  const all = useApi<ClusterSummary[]>("/api/clusters");
+  const { user } = useAuth();
+  const mine = (all.data ?? []).filter(c => c.owner === user?.owner_ref);
+  const free = gpus.filter(g => !g.cluster);
+  const [pick, setPick] = useState<string[]>([]);
+  const [f, setF] = useState({ name: "", fabric: "RoCE v2 200G", expected_busbw_gbps: 80, measured_busbw_gbps: 72, gpus_per_node: 8, for_rent: true, for_sale: false });
+  const create = useAction(async () => { await api("/api/owner/clusters", { ...f, gpu_ids: pick }); setPick([]); all.reload(); onChange(); });
+  return (
+    <div className="stack" style={{ gap: 16 }}>
+      <Card title="My clusters" pad={false}>
+        {mine.length === 0 ? <Empty icon={<Boxes size={26} />} title="No clusters yet" /> : mine.map(c => (
+          <div key={c.id} className="list-item" onClick={() => (location.href = `/clusters/${c.id}`)}>
+            <Battery score={c.score} /><div style={{ flex: 1 }}><b>{c.name}</b><div className="faint small">{c.nodes} nodes · {c.gpus} GPUs · {c.available} available · {c.sold} sold</div></div><VerdictBadge v={c.verdict} />
+          </div>))}
+      </Card>
+      <Card title="Group GPUs into a cluster">
+        <div className="stack" style={{ gap: 14 }}>
+          <div className="grid g3">
+            <label className="field"><span>Name</span><input className="input" value={f.name} onChange={e => setF({ ...f, name: e.target.value })} placeholder="e.g. Austin A100 pod" /></label>
+            <label className="field"><span>Fabric</span><input className="input" value={f.fabric} onChange={e => setF({ ...f, fabric: e.target.value })} /></label>
+            <label className="field"><span>GPUs per node</span><input className="input num" type="number" min={1} max={16} value={f.gpus_per_node} onChange={e => setF({ ...f, gpus_per_node: +e.target.value })} /></label>
+            <label className="field"><span>Expected all-reduce GB/s</span><input className="input num" type="number" value={f.expected_busbw_gbps} onChange={e => setF({ ...f, expected_busbw_gbps: +e.target.value })} /></label>
+            <label className="field"><span>Measured all-reduce GB/s</span><input className="input num" type="number" value={f.measured_busbw_gbps} onChange={e => setF({ ...f, measured_busbw_gbps: +e.target.value })} /><span className="help">From nccl-tests all_reduce_perf. Shown as owner-stated.</span></label>
+            <div className="field"><span>Offer for</span><div className="row"><label className="check"><input type="checkbox" checked={f.for_rent} onChange={e => setF({ ...f, for_rent: e.target.checked })} />Rent</label><label className="check"><input type="checkbox" checked={f.for_sale} onChange={e => setF({ ...f, for_sale: e.target.checked })} />Sale</label></div></div>
+          </div>
+          <div className="small muted">Pick GPUs ({pick.length} selected):</div>
+          <div style={{ maxHeight: 240, overflowY: "auto", border: "1px solid var(--border)", borderRadius: 8 }}>
+            {free.map(g => (
+              <label key={g.id} className="list-item" style={{ cursor: "pointer" }}>
+                <input type="checkbox" checked={pick.includes(g.id)} onChange={e => setPick(p => e.target.checked ? [...p, g.id] : p.filter(x => x !== g.id))} />
+                <Battery score={g.score} /><span style={{ flex: 1 }}>{g.model} <span className="mono faint small">{g.id}</span></span><LevelBadge level={g.level} synthetic={g.synthetic} />
+              </label>))}
+          </div>
+          <div><button className="btn primary" disabled={pick.length < 2 || f.name.length < 3 || create.busy} onClick={() => create.run()}><Boxes size={15} />Create cluster</button></div>
+          <ErrorText error={create.error} />
+        </div>
+      </Card>
+    </div>
   );
 }

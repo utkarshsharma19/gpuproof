@@ -78,3 +78,39 @@ export function Skeleton({ rows = 4 }: { rows?: number }) {
 export function ErrorText({ error }: { error: string | null | undefined }) {
   return error ? <div className="err small" role="alert">{error}</div> : null;
 }
+
+const LEVEL_TEXT = ["Unsigned upload", "Signed agent", "Signed + consistent", "Signed + consistent + challenge passed"];
+
+/** Verification level of a GPU's telemetry. Synthetic demo GPUs show "demo data". */
+export function LevelBadge({ level, synthetic }: { level: number | null | undefined; synthetic?: boolean }) {
+  if (synthetic) return <span className="tag" title="Synthetic demo data, not verified">demo data</span>;
+  const l = level ?? 0;
+  const tone = l >= 3 ? "good" : l === 2 ? "info" : l === 1 ? "warn" : "bad";
+  return <span className={`badge ${tone}`} title={LEVEL_TEXT[l]}>Verified L{l}</span>;
+}
+
+export function CheckList({ checks }: { checks: { check: string; status: string; detail: string }[] }) {
+  return (
+    <div className="stack" style={{ gap: 6 }}>
+      {checks.map(c => (
+        <div key={c.check} className="row" style={{ alignItems: "flex-start", gap: 10 }}>
+          <Badge tone={c.status === "pass" ? "good" : c.status === "warn" ? "warn" : "bad"}>{c.status}</Badge>
+          <div><b style={{ textTransform: "capitalize" }}>{c.check}</b><div className="small muted">{c.detail}</div></div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** Horizontal step tracker for a lifecycle. */
+export function Steps({ steps, current, failed }: { steps: string[]; current: number; failed?: boolean }) {
+  return (
+    <div className="steps">
+      {steps.map((s, i) => (
+        <div key={s} className={`step ${i < current ? "done" : i === current ? (failed ? "failed" : "now") : ""}`}>
+          <span className="step-dot">{i < current ? "✓" : i + 1}</span><span className="step-label">{s}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
