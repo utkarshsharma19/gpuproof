@@ -221,6 +221,16 @@ def mock_advisor(user: str) -> dict:
             "problems": problems, "questions": questions, "proposals": proposals}
 
 
+def mock_alert(user: str) -> dict:
+    d = json.loads(user)
+    a, terms = d["alert"], d.get("sla_terms") or {}
+    breach = a["rule"] in ("over_temp", "silent", "xid") and terms
+    return {"explanation": f"[MOCK] {a['title']}. {a['detail']}",
+            "sla_impact": f"Counts as a breach: {terms.get('credit_pct_per_breach', 10)}% credit for the renter." if breach else "No SLA impact.",
+            "action": "Check cooling and airflow, then watch the next readings." if "temp" in a["rule"] else "Look at the machine and the agent logs.",
+            "audience_owner": "Fix this before it becomes an SLA breach.", "audience_renter": "The owner has been told; your credit is tracked automatically."}
+
+
 class MockClient:
     is_mock = True
 
@@ -231,7 +241,7 @@ class MockClient:
     def chat(self, task: str, system: str, user: str, max_tokens: int = 900) -> Reply:
         fn = {"analyze": mock_analyze, "second_opinion": mock_second,
               "parse_rules": mock_rules, "explain_conflicts": mock_explain,
-              "sla_explain": mock_sla, "readiness": mock_readiness, "advisor": mock_advisor}[task]
+              "sla_explain": mock_sla, "readiness": mock_readiness, "advisor": mock_advisor, "alert": mock_alert}[task]
         text = json.dumps(fn(user))
         pt = estimate_input_tokens(system, user)
         ct = len(text) // 4

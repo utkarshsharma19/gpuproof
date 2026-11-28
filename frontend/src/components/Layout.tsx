@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Activity, Boxes, Sparkles, FileBarChart, FileSignature, FlaskConical, Handshake, LayoutDashboard, LogIn, LogOut, Scale, Server, ShieldCheck, Store, Timer, Users } from "lucide-react";
+import { Activity, Bell, Boxes, Sparkles, FileBarChart, FileSignature, FlaskConical, Handshake, LayoutDashboard, LogIn, LogOut, Scale, Server, ShieldCheck, Store, Timer, Users } from "lucide-react";
 import { api, type Meta, type Spend } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -45,6 +45,7 @@ export function Shell() {
         {user && <>
           <div className="nav-section">My activity</div>
           {item("/dashboard", "Dashboard", LayoutDashboard)}
+          {item("/alerts", "Alerts", Bell)}
           {item("/rentals", "Rentals", Timer)}
           {item("/deals", "Deals", Handshake)}
           {item("/sla", "SLAs", FileSignature)}
@@ -80,9 +81,7 @@ export function Shell() {
       <div className="main">
         <div className={`notice ${meta?.report_source === "mock" ? "mock" : ""}`}>
           <FlaskConical size={14} />
-          {meta?.report_source === "mock"
-            ? "Test mode: health reports come from the offline mock, not Muse Ember. Market GPUs, owners and prices are synthetic."
-            : "Demo data: the market GPUs, owners and prices are synthetic. GPUs tagged “real” come from uploaded telemetry. Nothing is bought, rented or applied to a real machine."}
+          Prototype. Verified GPUs come from our signed collector; “demo listings” are synthetic. Market rates are real (GetDeploying, CC BY 4.0). Payments are Stripe test mode only: no real money moves.
         </div>
         <Outlet />
       </div>
@@ -95,9 +94,29 @@ export function Page({ title, sub, actions, children }: { title: ReactNode; sub?
     <>
       <header className="topbar">
         <div><h1>{title}</h1>{sub && <div className="sub">{sub}</div>}</div>
-        <div className="actions">{actions}<SpendMeter /></div>
+        <div className="actions">{actions}<AlertBell /><SpendMeter /></div>
       </header>
       <div className="content">{children}</div>
     </>
+  );
+}
+
+
+function AlertBell() {
+  const { user } = useAuth();
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    if (!user) return;
+    let alive = true;
+    const tick = () => api<{ unread: number }>("/api/alerts?limit=1").then(r => alive && setN(r.unread)).catch(() => {});
+    tick();
+    const t = setInterval(tick, 15000);
+    return () => { alive = false; clearInterval(t); };
+  }, [user]);
+  if (!user) return null;
+  return (
+    <Link to="/alerts" className="btn ghost sm bell" aria-label={n ? `${n} unread alerts` : "Alerts"} title="Alerts">
+      <Bell size={16} />{n > 0 && <span className="bell-n">{n > 99 ? "99+" : n}</span>}
+    </Link>
   );
 }

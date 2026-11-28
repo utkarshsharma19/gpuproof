@@ -1,17 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Activity, BadgeCheck, Boxes, CircleDollarSign, Cpu, FileUp, HeartPulse, History, KeyRound, Lock, Network, Server, Shield, ShieldCheck, Upload, Users, Zap } from "lucide-react";
+import { Activity, BadgeCheck, Boxes, CircleDollarSign, Cpu, FileUp, HeartPulse, History, KeyRound, Lock, Network, Radio, Server, Shield, ShieldCheck, Upload, Users, Zap } from "lucide-react";
 import { api, fmtMoney, fmtTime, type Agent, type ListingCheck, type AttestResult, type ClusterSummary, type LedgerEntry, type PlanUnit, type Earnings, type GpuDetail, type OwnerGpu, type RenterRow, type Rule, type Scope } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useAction, useApi } from "../lib/hooks";
 import { Page } from "../components/Layout";
+import { LivePanel } from "./Alerts";
 import { Badge, Battery, Callout, Card, CheckList, Empty, ErrorText, LevelBadge, Skeleton, Stat, StatusBadge, VerdictBadge } from "../components/ui";
 import { Link } from "react-router-dom";
 import { LineChart } from "../components/charts";
 import { HealthReport, TelemetryTable } from "../components/HealthReport";
 import { scopeText } from "../components/NetworkRules";
 
-type Tab = "health" | "security" | "earnings";
+type Tab = "health" | "live" | "security" | "earnings";
 
 type View = "fleet" | "renters" | "agents" | "clusters" | "plan" | "ledger";
 
@@ -98,7 +99,7 @@ function RentersView() {
 
 function GpuPanel({ id, tab, setTab, onChange }: { id: string; tab: Tab; setTab: (t: Tab) => void; onChange: () => void }) {
   const { data: g, reload } = useApi<GpuDetail>(`/api/gpus/${encodeURIComponent(id)}`);
-  const tabs: [Tab, string, typeof Shield][] = [["health", "Health", HeartPulse], ["security", "Network security", Shield], ["earnings", "Earnings", CircleDollarSign]];
+  const tabs: [Tab, string, typeof Shield][] = [["health", "Health", HeartPulse], ["live", "Live", Radio], ["security", "Network security", Shield], ["earnings", "Earnings", CircleDollarSign]];
   return (
     <section className="card">
       <div className="card-h">
@@ -109,7 +110,7 @@ function GpuPanel({ id, tab, setTab, onChange }: { id: string; tab: Tab; setTab:
       <div className="tabs">{tabs.map(([k, label, Icon]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}><Icon size={15} />{label}</button>)}</div>
       <div className="card-b">
         {!g ? <Skeleton rows={6} /> : tab === "health" ? <HealthTab g={g} onChecked={() => { reload(); onChange(); }} />
-          : tab === "security" ? <SecurityTab gid={id} /> : <EarningsTab gid={id} />}
+          : tab === "live" ? <LivePanel gid={id} /> : tab === "security" ? <SecurityTab gid={id} /> : <EarningsTab gid={id} />}
       </div>
     </section>
   );

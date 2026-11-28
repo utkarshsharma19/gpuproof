@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { AlertOctagon, Clock, Copy, FileSignature, KeyRound, Network, Play, Plus, ShieldCheck, Square, Terminal } from "lucide-react";
+import { AlertOctagon, Clock, Copy, FileSignature, KeyRound, Network, Play, Plus, Radio, ShieldCheck, Square, Terminal } from "lucide-react";
 import { api, fmtMoney, fmtTime, type NetTest, type Policy, type RentalFull, type Scope } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useAction, useApi } from "../lib/hooks";
 import { Page } from "../components/Layout";
 import { Badge, Battery, Callout, Card, Empty, ErrorText, LevelBadge, Skeleton, Stat, StatusBadge, Steps, VerdictBadge } from "../components/ui";
 import { Readiness } from "../components/Readiness";
+import { LivePanel } from "./Alerts";
 import { PolicyView, RenterRules } from "../components/NetworkRules";
 
 const STEPS = ["Rented", "SLA signed", "Active", "Ended"];
@@ -57,10 +58,14 @@ export function RentalPage() {
       <div className="grid g4">
         <Stat label="Time used" value={`${r.usage.hours_used.toFixed(2)} h`} hint={`of ${r.hours} h booked`} icon={<Clock size={14} />} />
         <Stat label="Time left" value={`${r.usage.hours_left.toFixed(2)} h`} hint={r.usage.ends_at ? `ends ${fmtTime(r.usage.ends_at)}` : "not running"} icon={<Clock size={14} />} />
-        <Stat label="Cost so far (mock)" value={fmtMoney(r.usage.cost_so_far, true)} hint={`${fmtMoney(r.rate_per_hr, true)}/hr for all GPUs`} />
+        <Stat label="Cost so far (test mode)" value={fmtMoney(r.usage.cost_so_far, true)} hint={`${fmtMoney(r.rate_per_hr, true)}/hr for all GPUs`} />
         <Stat label="SLA" value={r.sla ? <StatusBadge s={r.sla.status} /> : "–"} hint={r.sla?.compliance ? `last check: ${r.sla.compliance.replace("_", " ")}${r.sla.credit_pct ? ` · ${r.sla.credit_pct}% credit` : ""}` : "not checked yet"} icon={<FileSignature size={14} />} />
       </div>
 
+      {r.state !== "awaiting_sla" && r.gpu_ids[0]?.startsWith("real-") && (
+        <Card title={<span className="row" style={{ gap: 8 }}><Radio size={16} />Live readings and alerts{r.gpu_ids.length > 1 ? ` · ${r.gpu_ids[0]}` : ""}</span>}>
+          <LivePanel gid={r.gpu_ids[0]} />
+        </Card>)}
       <div className="grid g2">
         {isRenter ? <AccessCard r={r} onChange={set} /> : <OwnerControls r={r} onChange={set} />}
         <Card title={`GPUs in this rental · ${r.gpus.length}`} pad={false}>

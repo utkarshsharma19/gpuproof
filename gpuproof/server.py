@@ -226,7 +226,7 @@ def _model_error(e: Exception):
 # ---------------- pages (React build in web/dist) ----------------
 
 DIST = WEB / "dist"
-PAGES = ["/reports", "/advisor", "/", "/login", "/dashboard", "/owner", "/sla", "/legal", "/admin", "/clusters", "/clusters/{x}",
+PAGES = ["/reports", "/advisor", "/alerts", "/", "/login", "/dashboard", "/owner", "/sla", "/legal", "/admin", "/clusters", "/clusters/{x}",
          "/rentals", "/rentals/{x}", "/deals", "/deals/{x}", "/pools", "/pools/{x}"]
 
 
@@ -2056,8 +2056,9 @@ def agent_push(aid: str, body: PushIn, request: Request):
         raise HTTPException(409, {"message": "Rejected: " + "; ".join(first.get("problems", ["invalid"])), "expected_seq": a["last_seq"] + 1})
     for b in r["accepted"]:
         STORE.append_doc("batch", aid, b)
-    STORE.q("UPDATE agents SET last_seq=?, last_hash=? WHERE agent_id=?", (r["last_seq"], r["last_hash"], aid))
+    STORE.q("UPDATE agents SET last_seq=?, last_hash=?, last_seen=? WHERE agent_id=?", (r["last_seq"], r["last_hash"], time.time(), aid))
     gpus = _rebuild_agent_gpus(STORE.q("SELECT * FROM agents WHERE agent_id=?", (aid,), one=True))
+    monitor_batches(STORE.q("SELECT * FROM agents WHERE agent_id=?", (aid,), one=True))
     STORE.audit(None, "agent_push", agent=aid, accepted=len(r["accepted"]), last_seq=r["last_seq"])
     return {"accepted": len(r["accepted"]), "last_seq": r["last_seq"],
             "gpus": [{"id": g["id"], "level": g["verification"]["level"]} for g in gpus]}
@@ -2767,3 +2768,214 @@ def _scoped_rows(scope: str) -> list[dict]:
     if scope == "all":
         return [r for r in ROWS if r["synthetic"] or is_listed(r["id"])]
     return [r for r in ROWS if not r["synthetic"] and is_listed(r["id"])]
+
+
+# ---------------- continuous monitoring and alerts ----------------
+
+import hashlib as _hashlib
+
+from . import monitor as MON
+from .sla import draft_terms, Terms as SlaTermsModel
+
+MONITOR_EVERY = int(os.environ.get("GPUPROOF_MONITOR_EVERY", "60"))
+
+
+def _gid_for(owner_ref: str, key: str) -> str:
+    return "real-" + _hashlib.sha256((owner_ref + key).encode()).hexdigest()[:8]
+
+
+def _parse_batch(b: dict):
+    try:
+        return parse_any(b["payload"])
+    except IngestError:
+        return None
+
+
+def _active_rental_for(gid: str) -> dict | None:
+    for r in STORE.q("SELECT * FROM rentals WHERE status='active'"):
+        if gid in (json.loads(r["gpu_ids"]) or [r["gpu_id"]]):
+            return r
+    return None
+
+
+def _terms_for(gid: str, rental: dict | None) -> dict:
+    if rental:
+        s = STORE.q("SELECT terms FROM slas WHERE rental_id=? ORDER BY created DESC", (rental["id"],), one=True)
+        if s:
+            return json.loads(s["terms"])
+    return draft_terms(GPUS[gid]["gpu"]).model_dump()
+
+
+def _alert_upsert(gid: str, rule: str, f: dict, rental: dict | None, terms: dict) -> None:
+    now = time.time()
+    cur = STORE.q("SELECT * FROM alerts WHERE gpu_id=? AND rule=? AND status IN ('open','acked')", (gid, rule), one=True)
+    if cur:
+        worse = MON.SEV_RANK[f["severity"]] > MON.SEV_RANK[cur["severity"]]
+        STORE.q("UPDATE alerts SET severity=?, title=?, detail=?, evidence=?, sla_breach=?, updated=?, status=? WHERE id=?",
+                (f["severity"] if worse else cur["severity"], f["title"], f["detail"], json.dumps(f["evidence"]), int(f["sla_breach"]),
+                 now, "open" if worse else cur["status"], cur["id"]))
+        if worse:
+            _explain_async(cur["id"], terms)
+        return
+    aid = "alr-" + uuid.uuid4().hex[:10]
+    STORE.q("INSERT INTO alerts(id,gpu_id,owner_ref,rental_id,rule,severity,status,title,detail,evidence,sla_breach,opened,updated)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (aid, gid, GPUS[gid]["gpu"]["listing"]["owner"], rental["id"] if rental else None, rule, f["severity"], "open",
+             f["title"], f["detail"], json.dumps(f["evidence"]), int(f["sla_breach"]), now, now))
+    STORE.audit(None, "alert_open", alert=aid, gpu=gid, rule=rule, severity=f["severity"])
+    if rental and f["sla_breach"]:   # breaches during a rental open an incident automatically (opened_by 0 = monitor)
+        STORE.q("INSERT INTO incidents(id,rental_id,opened_by,opened,text) VALUES(?,?,?,?,?)",
+                ("inc-" + uuid.uuid4().hex[:8], rental["id"], 0, now, f"[automatic] {f['title']}. {f['detail']}"))
+    _explain_async(aid, terms)
+
+
+def _resolve(gid: str, rules) -> None:
+    for a in STORE.q("SELECT id, rule FROM alerts WHERE gpu_id=? AND status IN ('open','acked')", (gid,)):
+        if a["rule"] in rules:
+            STORE.q("UPDATE alerts SET status='resolved', resolved=?, updated=? WHERE id=?", (time.time(), time.time(), a["id"]))
+
+
+def _explain_async(alert_id: str, terms: dict) -> None:
+    def run():
+        a = STORE.q("SELECT * FROM alerts WHERE id=?", (alert_id,), one=True)
+        if not a:
+            return
+        alert = dict(a) | {"evidence": json.loads(a["evidence"])}
+        g = GPUS.get(a["gpu_id"], {}).get("gpu", {})
+        ctx = {"gpu": g.get("model"), "rented": bool(a["rental_id"]), "health": (GPUS.get(a["gpu_id"], {}).get("report") or {}).get("verdict")}
+        try:
+            ai = MON.explain(CLIENT, alert, terms, ctx) | {"model": "mock" if CLIENT.is_mock else getattr(CLIENT, "model", "ember"), "time": time.time()}
+        except Exception as e:
+            ai = {"error": f"AI explanation unavailable: {str(e)[:120]}"}
+        STORE.q("UPDATE alerts SET ai=? WHERE id=?", (json.dumps(ai), alert_id))
+    if os.environ.get("GPUPROOF_MONITOR_SYNC") == "1":
+        run()
+    else:
+        threading.Thread(target=run, daemon=True).start()
+
+
+def monitor_batches(a: dict) -> None:
+    """Run the batch rules on this agent's newest batch, per GPU."""
+    batches = STORE.docs("batch", a["agent_id"])
+    if not batches:
+        return
+    new, prev = _parse_batch(batches[-1]), _parse_batch(batches[-2]) if len(batches) > 1 else None
+    if not new:
+        return
+    keys = {s.gpu for s in new.samples} | {e.gpu for e in new.events}
+    for key in keys:
+        gid = _gid_for(a["owner_ref"], key)
+        if gid not in GPUS:
+            continue
+        samples = [(s.t.isoformat(), s.metrics) for s in new.samples if s.gpu == key]
+        events = [(e.t.isoformat(), e.xid, e.msg) for e in new.events if e.gpu == key]
+        prev_c = {}
+        if prev:
+            last = [s.metrics for s in prev.samples if s.gpu == key]
+            if last:
+                prev_c = {k: v for k, v in last[-1].items() if k.endswith("_total")}
+        rental = _active_rental_for(gid)
+        terms = _terms_for(gid, rental)
+        found = MON.batch_findings(samples, events, float(terms.get("max_temp_c", 88)), prev_c)
+        for rule, f in found.items():
+            _alert_upsert(gid, rule, f, rental, terms)
+        _resolve(gid, [r for r in MON.BATCH_RULES if r not in found])
+
+
+def monitor_tick() -> int:
+    now, n = time.time(), 0
+    for a in STORE.q("SELECT * FROM agents"):
+        for gid in json.loads(a["gpu_ids"] or "[]"):
+            if gid not in GPUS:
+                continue
+            rental = _active_rental_for(gid)
+            found = MON.clock_findings(now, a.get("last_seen"), a.get("last_serve"), bool(rental), is_listed(gid), bool(a.get("last_serve")))
+            if found:
+                terms = _terms_for(gid, rental)
+                for rule, f in found.items():
+                    _alert_upsert(gid, rule, f, rental, terms)
+                    n += 1
+            _resolve(gid, [r for r in MON.CLOCK_RULES if r not in found])
+    return n
+
+
+def _monitor_loop():
+    while True:
+        time.sleep(MONITOR_EVERY)
+        try:
+            monitor_tick()
+        except Exception as e:
+            print("monitor tick failed:", e)
+
+
+if os.environ.get("GPUPROOF_SCHEDULER", "1") == "1" and MONITOR_EVERY > 0:
+    threading.Thread(target=_monitor_loop, daemon=True, name="monitor").start()
+
+
+def _visible_gpus(user: dict) -> set[str] | None:
+    if user["role"] == "admin":
+        return None
+    mine = {r["id"] for r in ROWS if user.get("owner_ref") and r["owner"] == user["owner_ref"]}
+    for r in STORE.q("SELECT gpu_ids, gpu_id FROM rentals WHERE renter_id=? AND status IN ('active','awaiting_sla','ended')", (user["id"],)):
+        mine |= set(json.loads(r["gpu_ids"]) or [r["gpu_id"]])
+    return mine
+
+
+def _alert_out(a: dict, user: dict) -> dict:
+    ai = json.loads(a["ai"]) if a.get("ai") else None
+    is_owner = user.get("owner_ref") and a["owner_ref"] == user["owner_ref"]
+    if ai and not ai.get("error"):
+        ai = {k: v for k, v in ai.items() if k != ("audience_renter" if is_owner else "audience_owner")}
+    g = GPUS.get(a["gpu_id"], {}).get("gpu", {})
+    return {"id": a["id"], "gpu_id": a["gpu_id"], "model": g.get("model"), "rule": a["rule"], "severity": a["severity"],
+            "status": a["status"], "title": a["title"], "detail": a["detail"], "evidence": json.loads(a["evidence"] or "{}"),
+            "sla_breach": bool(a["sla_breach"]), "rental_id": a["rental_id"], "opened": a["opened"], "updated": a["updated"],
+            "resolved": a["resolved"], "ai": ai, "read": user["id"] in json.loads(a["acked_by"] or "[]"), "you_own": bool(is_owner)}
+
+
+@app.get("/api/alerts")
+def list_alerts(status: str = "open", gpu: str = "", limit: int = 100, user=Depends(need())):
+    vis = _visible_gpus(user)
+    q = "SELECT * FROM alerts" + (" WHERE status IN ('open','acked')" if status == "open" else "") + " ORDER BY updated DESC LIMIT 500"
+    rows = [a for a in STORE.q(q) if (vis is None or a["gpu_id"] in vis) and (not gpu or a["gpu_id"] == gpu)]
+    rows.sort(key=lambda a: (a["status"] == "resolved", -MON.SEV_RANK[a["severity"]], -a["updated"]))
+    return {"alerts": [_alert_out(a, user) for a in rows[:max(1, min(limit, 300))]],
+            "unread": sum(1 for a in rows if a["status"] != "resolved" and user["id"] not in json.loads(a["acked_by"] or "[]"))}
+
+
+@app.post("/api/alerts/{alert_id}/ack")
+def ack_alert(alert_id: str, user=Depends(need())):
+    a = STORE.q("SELECT * FROM alerts WHERE id=?", (alert_id,), one=True)
+    vis = _visible_gpus(user)
+    if not a or (vis is not None and a["gpu_id"] not in vis):
+        raise HTTPException(404, "No such alert.")
+    acked = set(json.loads(a["acked_by"] or "[]")) | {user["id"]}
+    is_owner = user.get("owner_ref") and a["owner_ref"] == user["owner_ref"]
+    status = "acked" if (is_owner or user["role"] == "admin") and a["status"] == "open" else a["status"]
+    STORE.q("UPDATE alerts SET acked_by=?, status=? WHERE id=?", (json.dumps(sorted(acked)), status, alert_id))
+    return _alert_out(STORE.q("SELECT * FROM alerts WHERE id=?", (alert_id,), one=True), user)
+
+
+@app.get("/api/gpus/{gid}/live")
+def gpu_live(gid: str, user=Depends(need())):
+    """Latest readings straight from the newest signed batches, for the live view."""
+    _gpu(gid)
+    vis = _visible_gpus(user)
+    if vis is not None and gid not in vis:
+        raise HTTPException(403, "Only the owner or a current renter can see live data.")
+    a = _agent_of_gpu(gid)
+    if not a:
+        return {"real": False, "points": [], "alerts": []}
+    points = []
+    for b in STORE.docs("batch", a["agent_id"])[-6:]:
+        r = _parse_batch(b)
+        if not r:
+            continue
+        for s_ in r.samples:
+            if _gid_for(a["owner_ref"], s_.gpu) == gid:
+                points.append({"t": s_.t.isoformat(), **{k: s_.metrics.get(k) for k in ("temp_c", "power_w", "util_pct", "ecc_corr_total")}})
+    rental = _active_rental_for(gid)
+    terms = _terms_for(gid, rental)
+    al = [_alert_out(x, user) for x in STORE.q("SELECT * FROM alerts WHERE gpu_id=? AND status IN ('open','acked')", (gid,))]
+    return {"real": True, "points": points[-240:], "last_data": a.get("last_seen"), "access_agent": a.get("last_serve"),
+            "limit_c": terms.get("max_temp_c"), "alerts": al, "rented": bool(rental)}

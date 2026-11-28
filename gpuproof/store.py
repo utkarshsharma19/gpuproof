@@ -84,6 +84,10 @@ CREATE TABLE IF NOT EXISTS payments (
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL, payer_id INTEGER NOT NULL, amount REAL NOT NULL,
   status TEXT NOT NULL, payment_intent TEXT, charge TEXT, refunded REAL NOT NULL DEFAULT 0, created REAL NOT NULL,
   updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, gpu_id TEXT NOT NULL, owner_ref TEXT, rental_id TEXT, rule TEXT NOT NULL,
+  severity TEXT NOT NULL, status TEXT NOT NULL, title TEXT, detail TEXT, evidence TEXT, sla_breach INTEGER DEFAULT 0,
+  ai TEXT, opened REAL, updated REAL, resolved REAL, acked_by TEXT DEFAULT '[]');
+CREATE INDEX IF NOT EXISTS alerts_gpu ON alerts(gpu_id, status);
 CREATE TABLE IF NOT EXISTS agent_nonces (nonce TEXT PRIMARY KEY, time REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS payouts (
   id INTEGER PRIMARY KEY, time REAL NOT NULL, ref TEXT NOT NULL, owner_ref TEXT NOT NULL, amount REAL NOT NULL,

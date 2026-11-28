@@ -392,3 +392,49 @@ def test_ai_advisor(srv):
     assert v["proposals"] == [] and len(v["dropped"]) == 3
     stranger = TC(server.app)
     assert stranger.get(f"/api/owner/advisor/{sid}").status_code == 401
+
+
+def test_monitoring_alerts(srv, monkeypatch):
+    """Rules fire on signed data, the AI explains new alerts, alerts resolve when the data is clean again."""
+    import json, time
+    from datetime import timedelta
+    from gpuproof import agentkit as ak
+    from tests.test_verify import T0, csv_rows
+    server, TC, _ = srv
+    monkeypatch.setenv("GPUPROOF_MONITOR_SYNC", "1")
+    server.STORE.create_user("own4", "owner-pass-444", "owner")
+    owner = login(srv, "own4", "owner-pass-444")
+    priv, pub = ak.new_keypair()
+    aid = owner.post("/api/owner/agents", headers=H, json={"public_key": pub, "label": "hot-box", "age_months": 3, "power_on_hours": 900,
+        "sla_id": "STD-24", "buy_usd": 900, "rent_per_hr": 0.3, "region": "tx", "attest": True}).json()["agent_id"]
+    state = {"seq": 0, "prev": ak.ZERO}
+    def push(i, **kw):
+        b = ak.make_batch(private_b64=priv, public_b64=pub, seq=state["seq"] + 1, prev=state["prev"], source="nvidia-smi-csv",
+                          payload=csv_rows(T0 + timedelta(minutes=10 * i), 20, **kw), live=True, created="2026-11-28T12:00:00+00:00", utc_offset=0)
+        state["seq"], state["prev"] = b["seq"], ak.entry_hash(b)
+        return TC(server.app).post(f"/api/agents/{aid}/push", json={"batches": [b]}, headers=H).json()
+    gid = push(0, ecc=lambda k: 0)["gpus"][0]["id"]
+    assert owner.get("/api/alerts").json()["alerts"] == []
+    push(1, temp=lambda k: 97, ecc=lambda k: k // 5)            # hot and new ECC errors
+    al = {a["rule"]: a for a in owner.get("/api/alerts").json()["alerts"]}
+    assert set(al) >= {"over_temp", "ecc_corrected"}, al.keys()
+    hot = al["over_temp"]
+    assert hot["severity"] == "serious" and hot["evidence"]["peak_c"] == 97 and hot["ai"]["explanation"].startswith("[MOCK]")
+    assert owner.get("/api/alerts").json()["unread"] >= 2
+    assert owner.post(f"/api/alerts/{hot['id']}/ack", headers=H).json()["status"] == "acked"
+    live = owner.get(f"/api/gpus/{gid}/live").json()
+    assert live["real"] and live["points"] and any(p["temp_c"] == 97 for p in live["points"])
+    push(2, ecc=lambda k: 3)                                    # cool again, counter flat
+    assert {a["rule"] for a in owner.get("/api/alerts").json()["alerts"]} == set()
+    assert {a["status"] for a in owner.get("/api/alerts?status=all").json()["alerts"]} == {"resolved"}
+    # strangers see nothing
+    server.STORE.create_user("str4", "stranger-pass-4", "renter")
+    stranger = login(srv, "str4", "stranger-pass-4")
+    assert stranger.get("/api/alerts?status=all").json()["alerts"] == []
+    assert stranger.get(f"/api/gpus/{gid}/live").status_code == 403
+    # an agent that goes quiet triggers the clock rule
+    server.STORE.q("UPDATE agents SET last_seen=? WHERE agent_id=?", (time.time() - 2000, aid))
+    assert owner.post(f"/api/owner/gpus/{gid}/check", headers=H).status_code == 200
+    server.monitor_tick()
+    rules = {a["rule"] for a in owner.get("/api/alerts").json()["alerts"]}
+    assert "silent" in rules or not server.is_listed(gid)
