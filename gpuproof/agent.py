@@ -248,7 +248,7 @@ def scan(client, fleet: list[dict], out_path: Path, limit: int | None = None,
     if limit is not None:
         todo = todo[:limit]
     log(f"{len(done)} already done, {len(todo)} to scan, workers={workers}, "
-        f"mode={'MOCK' if client.is_mock else 'LIVE Ember'}")
+        f"mode={'MOCK' if client.is_mock else 'LIVE ' + getattr(client, 'model', '')}")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     lock = threading.Lock()
     stats = {"ok": 0, "failed": 0, "stopped": False}

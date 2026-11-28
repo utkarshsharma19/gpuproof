@@ -219,6 +219,9 @@ def render_for_model(g: dict) -> str:
     ]
     for d in g["days"]:
         lines.append(f"d{d['d']} | " + " ".join(str(d[k]) for k in DAY_FIELDS))
+    if g.get("not_measured"):
+        lines.append("Not measured by this GPU's tool (shown as 0, do not judge them): "
+                     + ", ".join(g["not_measured"]))
     lines.append("Events (ref as En):")
     if g["events"]:
         for e in g["events"]:

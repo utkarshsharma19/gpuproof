@@ -1,0 +1,17 @@
+{
+  "spent_usd": 0.0,
+  "calls": 63,
+  "prompt_tokens": 54561,
+  "completion_tokens": 42010,
+  "cached_tokens": 14080,
+  "by_task": {
+    "analyze": {
+      "calls": 48,
+      "usd": 0.0
+    },
+    "second_opinion": {
+      "calls": 15,
+      "usd": 0.0
+    }
+  }
+}

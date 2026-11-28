@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -175,7 +176,7 @@ class EmberClient:
             raise LLMError(f"input too large ({est_in} est. tokens); never send over 200K")
         worst = usage_cost(est_in, max_tokens, prices=self.prices)
         last_err = None
-        for attempt in range(4):
+        for attempt in range(8):
             held = self.budget.reserve(worst)
             try:
                 r = self.http.post("/chat/completions", json=self._body(system, user, max_tokens))
@@ -190,7 +191,10 @@ class EmberClient:
             if r.status_code in (429, 500, 502, 503, 504):
                 self.budget.release(held)
                 last_err = LLMError(f"HTTP {r.status_code}: {r.text[:300]}")
-                time.sleep(2 ** attempt + 1)
+                # Free tiers say how long to wait; honour it instead of failing.
+                m = re.search(r"try again in ([\d.]+)s", r.text)
+                wait = float(m.group(1)) + 1 if m else min(2 ** attempt + 1, 60)
+                time.sleep(float(r.headers.get("retry-after", wait)) if not m else wait)
                 continue
             if r.status_code != 200:
                 self.budget.release(held)
@@ -234,7 +238,7 @@ def make_compare_client():
     if not key:
         raise SystemExit("Set COMPARE_API_KEY in .env (Groq key from console.groq.com).")
     base = os.environ.get("COMPARE_BASE_URL", "https://api.groq.com/openai/v1")
-    model = os.environ.get("COMPARE_MODEL", "llama-3.3-70b-versatile")
+    model = os.environ.get("COMPARE_MODEL", "openai/gpt-oss-120b")
     prices = tuple(float(x) for x in os.environ.get("COMPARE_PRICE", "0,0,0").split(","))
     budget = Budget(limit_usd=float(os.environ.get("COMPARE_BUDGET_USD", "1.00")),
                     path=TRACE_DIR / "spend_compare.json")

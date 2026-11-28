@@ -168,6 +168,16 @@ def mock_explain(user: str) -> dict:
          "proposal": c.get("proposal_text") or "Drop the renter rule."} for c in items]}
 
 
+def mock_sla(user: str) -> dict:
+    findings = json.loads(user.split("Findings (computed by code, final):\n", 1)[1].split("\nService credit")[0])
+    bad = [f for f in findings if f["status"] == "breach"]
+    return {"summary": "[MOCK] " + (f"{len(bad)} SLA term(s) were broken: " + "; ".join(f["text"] for f in bad)
+                                     if bad else "Every measured SLA term was met this week."),
+            "actions": {"owner": "[MOCK] Fix the listed problems or offer a replacement GPU." if bad else "[MOCK] Nothing to do.",
+                        "renter": "[MOCK] You can claim the service credit." if bad else "[MOCK] Nothing to do."},
+            "evidence": []}
+
+
 class MockClient:
     is_mock = True
 
@@ -177,7 +187,8 @@ class MockClient:
 
     def chat(self, task: str, system: str, user: str, max_tokens: int = 900) -> Reply:
         fn = {"analyze": mock_analyze, "second_opinion": mock_second,
-              "parse_rules": mock_rules, "explain_conflicts": mock_explain}[task]
+              "parse_rules": mock_rules, "explain_conflicts": mock_explain,
+              "sla_explain": mock_sla}[task]
         text = json.dumps(fn(user))
         pt = estimate_input_tokens(system, user)
         ct = len(text) // 4

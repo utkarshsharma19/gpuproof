@@ -65,7 +65,7 @@ def main(argv=None):
             client = make_compare_client()
             budget = client.budget
             out = DATA / f"verdicts_compare_{client.model.replace('/', '_')}.jsonl"
-            print(f"comparison model {client.model}; Ember results are not touched")
+            print(f"comparison model {client.model} (free tier, rate limited); Ember results are not touched")
             stats = scan(client, load_fleet(FLEET), out, a.limit, a.workers, not a.no_second_opinion)
             print(json.dumps(stats, indent=2))
             return
@@ -100,7 +100,8 @@ def main(argv=None):
         mock = a.mock or not (DATA / "verdicts.jsonl").exists()
         path = Path(a.file) if a.file else verdicts_path(mock)
         res = evaluate(load_fleet(FLEET), load_verdicts(path))
-        print(f"eval of {path.name}{'  (MOCK: says nothing about real Ember)' if mock else ''}")
+        is_mock = path.name == "verdicts_mock.jsonl"
+        print(f"eval of {path.name}{'  (MOCK: says nothing about real models)' if is_mock else ''}")
         conf = res.pop("confusion_truth_by_pred")
         print(json.dumps(res, indent=2))
         print("confusion (rows = truth, cols = predicted):")
