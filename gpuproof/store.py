@@ -49,6 +49,10 @@ CREATE TABLE IF NOT EXISTS slas (
   owner_ref TEXT NOT NULL, renter_id INTEGER NOT NULL, terms TEXT NOT NULL,
   terms_hash TEXT NOT NULL, owner_signed REAL, renter_signed REAL, status TEXT NOT NULL,
   created REAL NOT NULL, last_check TEXT);
+CREATE TABLE IF NOT EXISTS agents (
+  agent_id TEXT PRIMARY KEY, owner_ref TEXT NOT NULL, public_key TEXT NOT NULL, label TEXT NOT NULL,
+  meta TEXT NOT NULL, created REAL NOT NULL, last_seq INTEGER NOT NULL DEFAULT 0,
+  last_hash TEXT NOT NULL, challenge TEXT, gpu_ids TEXT NOT NULL DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY, time REAL NOT NULL, user_id INTEGER, action TEXT NOT NULL,
   detail TEXT NOT NULL);

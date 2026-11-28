@@ -1,5 +1,7 @@
+cryptography
 fastapi
-uvicorn
 httpx
+numpy
 pydantic
 pytest
+uvicorn

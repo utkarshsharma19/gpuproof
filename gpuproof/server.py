@@ -11,6 +11,7 @@ Ember is called only when GPUPROOF_LIVE=1. Otherwise the free mock runs and the 
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -26,7 +27,9 @@ from pydantic import BaseModel, Field, ValidationError
 from .agent import VERDICTS, analyze_one, load_verdicts
 from .cli import DATA, FLEET, verdicts_path
 from .earnings import project
-from .ingest import IngestError, formats as ingest_formats, ingest
+from .agentkit import ZERO, agent_id_for
+from .ingest import IngestError, build_records, formats as ingest_formats, parse_any
+from .verify import LEVEL_TEXT, consistency_checks, issue_challenge, level as verify_level, verify_chain, verify_challenge
 from .llm import ROOT, Budget, BudgetExceeded, LLMError, make_client
 from .market import price_series, stats
 from .rules import (Rule, RulesParseError, Scope, check_renter_rule, effective_policy,
@@ -60,6 +63,7 @@ def _row(g: dict, rep: dict | None, series: dict) -> dict:
             "owner": g["listing"]["owner"], "age_months": g["age_months"],
             "verdict": rep["verdict"] if rep else None, "score": rep["score"] if rep else None,
             "fit_for": rep["fit_for"] if rep else [], "synthetic": g.get("synthetic", True),
+            "level": (g.get("verification") or {}).get("level"),
             "second_opinion_disagrees": so.get("agree") is False,
             "rent": stats(series["rent"]), "buy": stats(series["buy"]),
             "spark_rent": series["rent"], "spark_buy": series["buy"]}
@@ -263,11 +267,13 @@ def _public_row(r: dict, mode: str) -> dict:
 @app.get("/api/listings")
 def listings(verdict: str = "", max_risk: str = "", fit_for: str = "", model: str = "",
              mode: str = "rent", sort: str = "health", dir: str = "desc",
-             limit: int = 100, offset: int = 0, real: bool = False):
+             limit: int = 100, offset: int = 0, real: bool = False, min_level: int = -1):
     mode = "buy" if mode == "buy" else "rent"
     rows = list(ROWS)
     if real:
         rows = [r for r in rows if not r["synthetic"]]
+    if min_level >= 0:
+        rows = [r for r in rows if (r["level"] or 0) >= min_level and not r["synthetic"]]
     if verdict:
         want = set(verdict.split(","))
         rows = [r for r in rows if r["verdict"] in want]
@@ -315,7 +321,7 @@ def gpu_detail(gid: str):
             "sla_text": g["sla_text"], "days": g["days"], "events": g["events"],
             "report": x["report"], "report_source": "ember-or-mock" if not g.get("synthetic", True) else SOURCE,
             "synthetic": g.get("synthetic", True), "not_measured": g.get("not_measured", []),
-            "collected": g.get("collected"), "series": x["series"],
+            "collected": g.get("collected"), "series": x["series"], "verification": g.get("verification"),
             "stats": {m: stats(s) for m, s in x["series"].items()},
             "renter_scope": _scope(gid).model_dump()}
 
@@ -529,20 +535,43 @@ def set_owner_policy(gid: str, body: OwnerPolicyIn, user=Depends(need("owner")))
     return get_owner_policy(gid, user)
 
 
-class LogFile(BaseModel):
-    name: str = Field(max_length=120)
-    text: str = Field(max_length=5_000_000)
+# ---------------- verified agents (the only way to list a real GPU) ----------------
+
+AGENT_DIR = DATA / "agent_batches"
 
 
-class UploadIn(BaseModel):
-    files: list[LogFile] = Field(min_length=1, max_length=4)
+class EnrollIn(BaseModel):
+    public_key: str = Field(max_length=100)
+    label: str = Field(max_length=60)
     age_months: int = Field(ge=0, le=180)
     power_on_hours: int = Field(ge=0, le=200_000)
     sla_id: str
-    buy_usd: int = Field(ge=0, le=200_000)
+    buy_usd: int = Field(ge=0, le=500_000)
     rent_per_hr: float = Field(ge=0, le=100)
     region: str = Field(max_length=8)
     attest: bool
+
+
+def _agent(aid: str, user: dict) -> dict:
+    a = STORE.q("SELECT * FROM agents WHERE agent_id=?", (aid,), one=True)
+    if not a or (user["role"] != "admin" and a["owner_ref"] != user["owner_ref"]):
+        raise HTTPException(404, "No such agent.")
+    return a
+
+
+def _agent_out(a: dict) -> dict:
+    gids = json.loads(a["gpu_ids"])
+    gpus = [GPUS[g]["gpu"] for g in gids if g in GPUS]
+    ver = gpus[0].get("verification") if gpus else None
+    return {"agent_id": a["agent_id"], "label": a["label"], "created": a["created"], "batches": a["last_seq"],
+            "gpu_ids": gids, "level": ver["level"] if ver else 0, "verification": ver,
+            "challenge": json.loads(a["challenge"]) if a["challenge"] else None, "meta": json.loads(a["meta"])}
+
+
+@app.get("/api/agent/download")
+def agent_download():
+    return FileResponse(ROOT / "gpuproof" / "agentkit.py", media_type="text/x-python",
+                        filename="gpuproof_agent.py")
 
 
 @app.get("/api/ingest/formats")
@@ -550,30 +579,120 @@ def ingest_format_list():
     return ingest_formats()
 
 
-@app.post("/api/owner/upload")
-def upload(body: UploadIn, user=Depends(need("owner"))):
-    """Real GPU logs in any supported format; several files are merged (e.g. CSV + kernel log)."""
+@app.post("/api/owner/agents")
+def enroll(body: EnrollIn, user=Depends(need("owner"))):
     if not body.attest:
-        raise HTTPException(422, "Confirm that you own this GPU and have the right to share its data.")
+        raise HTTPException(422, "Confirm that you own this machine and may share its telemetry.")
     if body.sla_id not in SLAS:
         raise HTTPException(422, "Unknown SLA tier.")
-    if sum(len(f.text) for f in body.files) > 5_000_000:
-        raise HTTPException(413, "Files too large (5 MB total).")
     try:
-        recs = ingest([f.text for f in body.files], owner_ref=user["owner_ref"], age_months=body.age_months,
-                      power_on_hours=body.power_on_hours, sla_id=body.sla_id,
-                      sla_text=SLAS[body.sla_id][1], buy_usd=body.buy_usd,
-                      rent_per_hr=body.rent_per_hr, region=body.region.upper())
-    except IngestError as e:
-        raise HTTPException(422, str(e))
+        raw = base64.b64decode(body.public_key.strip(), validate=True)
+        if len(raw) != 32:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "That is not an agent public key. Run `python gpuproof_agent.py keygen` and paste the key.")
+    aid = agent_id_for(body.public_key.strip())
+    if STORE.q("SELECT 1 FROM agents WHERE agent_id=?", (aid,), one=True):
+        raise HTTPException(409, "This agent is already enrolled.")
+    meta = body.model_dump(exclude={"public_key", "label", "attest"})
+    meta["region"] = meta["region"].upper()
+    STORE.q("INSERT INTO agents(agent_id,owner_ref,public_key,label,meta,created,last_seq,last_hash) VALUES(?,?,?,?,?,?,?,?)",
+            (aid, user["owner_ref"], body.public_key.strip(), body.label, json.dumps(meta), time.time(), 0, ZERO))
+    STORE.audit(user["id"], "agent_enroll", agent=aid, label=body.label)
+    return _agent_out(_agent(aid, user))
+
+
+@app.get("/api/owner/agents")
+def list_agents(user=Depends(need("owner", "admin"))):
+    rows = STORE.q("SELECT * FROM agents WHERE owner_ref=? ORDER BY created DESC", (user["owner_ref"],))
+    return [_agent_out(a) for a in rows]
+
+
+def _rebuild_agent_gpus(a: dict) -> list[dict]:
+    """Rebuild this agent's GPU records from every accepted batch, with verification attached."""
+    f = AGENT_DIR / f"{a['agent_id']}.jsonl"
+    batches = [json.loads(l) for l in f.read_text().splitlines() if l.strip()] if f.exists() else []
+    results = []
+    for b in batches:
+        try:
+            results.append(parse_any(b["payload"]))
+        except IngestError:
+            continue
+    if not results:
+        return []
+    meta = json.loads(a["meta"])
+    recs = build_records(results, owner_ref=a["owner_ref"], meta={**meta, "sla_text": SLAS[meta["sla_id"]][1]})
+    challenge = json.loads(a["challenge"]) if a["challenge"] else None
+    out = []
     for g in recs:
+        checks = consistency_checks(results, g["model"], batches)
+        lvl = verify_level(True, all(b.get("live") for b in batches), checks, challenge)
+        g["verification"] = {"level": lvl, "text": LEVEL_TEXT[lvl], "agent_id": a["agent_id"],
+                             "batches": len(batches), "chain_ok": True, "checks": checks,
+                             "challenge": challenge, "first": batches[0]["created"], "last": batches[-1]["created"]}
         _append(REAL_GPUS, g)
-        add_gpu(g, None)
-    STORE.audit(user["id"], "upload_real_gpu", gpus=[g["id"] for g in recs],
-                files=[f.name for f in body.files])
-    return [{"id": g["id"], "model": g["model"], "source": g["source"], "days": len(g["days"]),
-             "events": len(g["events"]), "collected": g["collected"], "not_measured": g["not_measured"],
-             "warnings": g["warnings"]} for g in recs]
+        old = GPUS.get(g["id"])
+        same_data = old and old["gpu"].get("days") == g["days"]
+        add_gpu(g, old["report"] if same_data else None)  # new data -> old report no longer applies
+        out.append(g)
+    STORE.q("UPDATE agents SET gpu_ids=? WHERE agent_id=?", (json.dumps([g["id"] for g in out]), a["agent_id"]))
+    return out
+
+
+class BatchFileIn(BaseModel):
+    text: str = Field(max_length=6_000_000)
+
+
+@app.post("/api/owner/agents/{aid}/batches")
+def upload_batches(aid: str, body: BatchFileIn, user=Depends(need("owner"))):
+    """Signed batches only. The whole file is rejected if any batch fails, so nothing partial is listed."""
+    a = _agent(aid, user)
+    lines = [l for l in body.text.splitlines() if l.strip()]
+    if not lines:
+        raise HTTPException(422, "Empty file.")
+    r = verify_chain(lines, a["public_key"], expect_seq=a["last_seq"], expect_prev=a["last_hash"])
+    report = {"ok": r["ok"], "live": r["live"], "batches": r["batches"]}
+    if not r["ok"]:
+        STORE.audit(user["id"], "agent_batches_rejected", agent=aid,
+                    problems=[p for b in r["batches"] for p in b.get("problems", [])][:5])
+        return {**report, "accepted": 0, "gpus": []}
+    AGENT_DIR.mkdir(parents=True, exist_ok=True)
+    with (AGENT_DIR / f"{aid}.jsonl").open("a") as f:
+        for b in r["accepted"]:
+            f.write(json.dumps(b) + "\n")
+    STORE.q("UPDATE agents SET last_seq=?, last_hash=? WHERE agent_id=?", (r["last_seq"], r["last_hash"], aid))
+    gpus = _rebuild_agent_gpus(_agent(aid, user))
+    STORE.audit(user["id"], "agent_batches", agent=aid, accepted=len(r["accepted"]), gpus=[g["id"] for g in gpus])
+    return {**report, "accepted": len(r["accepted"]),
+            "gpus": [{"id": g["id"], "model": g["model"], "level": g["verification"]["level"],
+                      "checks": g["verification"]["checks"]} for g in gpus]}
+
+
+@app.post("/api/owner/agents/{aid}/challenge")
+def new_challenge(aid: str, user=Depends(need("owner"))):
+    _agent(aid, user)
+    STORE.audit(user["id"], "challenge_issued", agent=aid)
+    return issue_challenge(aid, DATA)
+
+
+class ChallengeResultIn(BaseModel):
+    result: dict
+
+
+@app.post("/api/owner/agents/{aid}/challenge-result")
+def challenge_result(aid: str, body: ChallengeResultIn, user=Depends(need("owner"))):
+    a = _agent(aid, user)
+    gids = json.loads(a["gpu_ids"])
+    if not gids or gids[0] not in GPUS:
+        raise HTTPException(409, "Upload signed telemetry first, so we know which GPU this agent runs on.")
+    if len(json.dumps(body.result)) > 20_000:
+        raise HTTPException(413, "Result too large.")
+    v = verify_challenge(body.result, a["public_key"], GPUS[gids[0]]["gpu"]["model"], DATA)
+    if v["ok"]:
+        STORE.q("UPDATE agents SET challenge=? WHERE agent_id=?", (json.dumps(v), aid))
+        _rebuild_agent_gpus(_agent(aid, user))
+    STORE.audit(user["id"], "challenge_result", agent=aid, ok=v["ok"])
+    return v
 
 
 @app.post("/api/owner/gpus/{gid}/check")

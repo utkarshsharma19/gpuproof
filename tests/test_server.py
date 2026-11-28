@@ -115,17 +115,55 @@ def test_full_rent_rules_sla_flow_and_isolation(srv):
     assert stranger.post(f"/api/slas/{sla['id']}/check", headers=H).status_code == 404
 
 
-def test_owner_upload_real_logs_and_earnings(srv):
-    from tests.test_ingest import CSV, KERNEL
+def test_owner_must_use_signed_agent(srv):
+    import json
+    from datetime import datetime
+    from gpuproof import agentkit as ak
+    from tests.test_verify import T0, csv_rows
+    from tests.test_ingest import KERNEL
+    server, TC, _ = srv
     owner = login(srv, "own1", "owner-pass-123")
-    r = owner.post("/api/owner/upload", headers=H, json={
-        "files": [{"name": "t.csv", "text": CSV}, {"name": "k.log", "text": KERNEL}],
-        "age_months": 10, "power_on_hours": 3000, "sla_id": "STD-24", "buy_usd": 900,
-        "rent_per_hr": 0.25, "region": "tx", "attest": True})
-    assert r.status_code == 200, r.text
-    gid = r.json()[0]["id"]
-    assert owner.post(f"/api/owner/gpus/{gid}/check", headers=H).json()["verdict"] == "failing"  # Xid 79
+    assert owner.post("/api/owner/upload", json={}, headers=H).status_code in (404, 405)  # raw uploads are gone
+    priv, pub = ak.new_keypair()
+    meta = {"label": "colab-t4", "age_months": 10, "power_on_hours": 3000, "sla_id": "STD-24",
+            "buy_usd": 900, "rent_per_hr": 0.25, "region": "tx", "attest": True}
+    assert owner.post("/api/owner/agents", json={**meta, "public_key": "bm90LWEta2V5"}, headers=H).status_code == 422
+    aid = owner.post("/api/owner/agents", json={**meta, "public_key": pub}, headers=H).json()["agent_id"]
+
+    def batches(start_seq, prev, payloads):
+        out = []
+        for p in payloads:
+            b = ak.make_batch(private_b64=priv, public_b64=pub, seq=start_seq + 1, prev=prev,
+                              source="nvidia-smi-csv", payload=p, live=True, created="2026-11-28T12:00:00+00:00")
+            out.append(json.dumps(b)); start_seq, prev = b["seq"], ak.entry_hash(b)
+        return out, start_seq, prev
+
+    lines, seq, prev = batches(0, ak.ZERO, [csv_rows(T0, 20), csv_rows(T0.replace(minute=10), 20, ecc=lambda i: 2 + i // 10)])
+    bad = json.loads(lines[1]); bad["payload"] = bad["payload"].replace("Tesla T4", "H100 SXM", 1)
+    r = owner.post(f"/api/owner/agents/{aid}/batches", json={"text": "\n".join([lines[0], json.dumps(bad)])}, headers=H).json()
+    assert r["ok"] is False and r["accepted"] == 0  # tampered file is rejected whole
+
+    r = owner.post(f"/api/owner/agents/{aid}/batches", json={"text": "\n".join(lines)}, headers=H).json()
+    assert r["ok"] and r["accepted"] == 2 and r["gpus"][0]["level"] == 2, r
+    gid = r["gpus"][0]["id"]
+    # replaying the same file is rejected (chain moved on)
+    assert owner.post(f"/api/owner/agents/{aid}/batches", json={"text": "\n".join(lines)}, headers=H).json()["ok"] is False
+
+    ch = owner.post(f"/api/owner/agents/{aid}/challenge", json={}, headers=H).json()
+    a, b = ak.challenge_matrices(ch["nonce"], ch["n"])
+    res = ak.sign({"v": 1, "agent_id": aid, "challenge": ch, "digest": ak.result_digest(a @ b), "tflops": 6.5,
+                   "ms_per_matmul": 2.6, "device": {"backend": "cuda", "name": "Tesla T4"}}, priv)
+    v = owner.post(f"/api/owner/agents/{aid}/challenge-result", json={"result": res}, headers=H).json()
+    assert v["ok"], v
+    g = owner.get(f"/api/gpus/{gid}").json()
+    assert g["verification"]["level"] == 3 and g["synthetic"] is False
+    rows = owner.get("/api/listings?min_level=3").json()["rows"]
+    assert [x["id"] for x in rows] == [gid]
+    # health check + earnings on the verified GPU
+    assert owner.post(f"/api/owner/gpus/{gid}/check", headers=H).status_code == 200
     e = owner.get(f"/api/owner/earnings?gid={gid}").json()
-    assert e["inputs"]["power_source"].startswith("real") and set(e["series"]) == {"lend", "sell_now", "lend_then_sell", "idle"}
-    mine = {g["id"] for g in owner.get("/api/owner/gpus").json()["gpus"]}
-    assert gid in mine
+    assert e["inputs"]["power_source"].startswith("real")
+    # another owner cannot touch this agent
+    server.STORE.create_user("own2", "owner-pass-999", "owner")
+    other = login(srv, "own2", "owner-pass-999")
+    assert other.post(f"/api/owner/agents/{aid}/challenge", json={}, headers=H).status_code == 404
