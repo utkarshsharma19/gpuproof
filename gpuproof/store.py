@@ -61,6 +61,18 @@ CREATE TABLE IF NOT EXISTS incidents (
   text TEXT NOT NULL, acknowledged REAL, resolved REAL, owner_note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS ownership (
   gpu_id TEXT PRIMARY KEY, owner_ref TEXT NOT NULL, since REAL NOT NULL, deal_id TEXT);
+CREATE TABLE IF NOT EXISTS pools (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, manager_ref TEXT NOT NULL, terms TEXT NOT NULL, status TEXT NOT NULL,
+  created REAL NOT NULL, listing TEXT NOT NULL DEFAULT '{"for_rent": true, "for_sale": false}');
+CREATE TABLE IF NOT EXISTS pool_members (
+  pool_id TEXT NOT NULL, owner_ref TEXT NOT NULL, gpu_ids TEXT NOT NULL DEFAULT '[]', signed_hash TEXT,
+  signed REAL, invited REAL NOT NULL, PRIMARY KEY (pool_id, owner_ref));
+CREATE TABLE IF NOT EXISTS ledger (
+  id INTEGER PRIMARY KEY, time REAL NOT NULL, ref TEXT NOT NULL, owner_ref TEXT NOT NULL, amount REAL NOT NULL,
+  kind TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS readiness (
+  id INTEGER PRIMARY KEY, time REAL NOT NULL, target TEXT NOT NULL, intent TEXT NOT NULL, verdict TEXT NOT NULL,
+  fingerprint TEXT NOT NULL, body TEXT NOT NULL, trigger TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY, time REAL NOT NULL, user_id INTEGER, action TEXT NOT NULL,
   detail TEXT NOT NULL);
@@ -97,7 +109,7 @@ class Store:
         for col, ddl in (("gpu_ids", "TEXT NOT NULL DEFAULT '[]'"), ("cluster_id", "TEXT"),
                          ("status", "TEXT NOT NULL DEFAULT 'awaiting_sla'"), ("activated", "REAL"),
                          ("ended", "REAL"), ("end_reason", "TEXT"), ("ssh_keys", "TEXT NOT NULL DEFAULT '[]'"),
-                         ("network_test", "TEXT")):
+                         ("network_test", "TEXT"), ("pool_id", "TEXT")):
             if col not in have:
                 self.db.execute(f"ALTER TABLE rentals ADD COLUMN {col} {ddl}")
         self.db.commit()

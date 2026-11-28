@@ -24,6 +24,7 @@ class Terms(BaseModel):
     max_uncorrectable_ecc_per_week: int = Field(0, ge=0, le=1000)
     bus_drops_allowed: int = Field(0, ge=0, le=10)
     min_pcie_width: int = Field(16, ge=1, le=16)
+    min_fabric_bandwidth_pct: float = Field(0, ge=0, le=100)  # 0 = not covered; for multi-node rentals
     response_hours: int = Field(24, ge=1, le=168)
     credit_pct_per_breach: float = Field(10, ge=0, le=100)
     max_credit_pct: float = Field(50, ge=0, le=100)
@@ -53,8 +54,9 @@ def draft_terms(g: dict) -> Terms:
     return t
 
 
-def check(terms: Terms, g: dict) -> dict:
-    """Deterministic SLA check. Each finding cites refs that lookup_ref can confirm."""
+def check(terms: Terms, g: dict, fabric: dict | None = None) -> dict:
+    """Deterministic SLA check. Each finding cites refs that lookup_ref can confirm.
+    fabric: {"measured_busbw_gbps", "expected_busbw_gbps"} for GPUs in a multi-node cluster."""
     days, findings = g["days"], []
 
     def add(term, ok, text, refs, measured=True):
@@ -99,6 +101,12 @@ def check(terms: Terms, g: dict) -> dict:
     add("warranty_months", g["age_months"] <= terms.warranty_months,
         f"Card is {g['age_months']} months old; warranty covers {terms.warranty_months} months.",
         ["age_months"])
+
+    if fabric and terms.min_fabric_bandwidth_pct:
+        pct = round(100 * fabric["measured_busbw_gbps"] / fabric["expected_busbw_gbps"], 1)
+        findings.append({"term": "min_fabric_bandwidth_pct", "status": "ok" if pct >= terms.min_fabric_bandwidth_pct else "breach",
+                         "text": f"Fabric all-reduce at {pct}% of expected vs SLA minimum {terms.min_fabric_bandwidth_pct}%.",
+                         "evidence": [], "measured": True})
 
     breaches = [f for f in findings if f["status"] == "breach"]
     credit = min(len(breaches) * terms.credit_pct_per_breach, terms.max_credit_pct)

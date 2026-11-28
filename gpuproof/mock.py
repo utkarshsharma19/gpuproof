@@ -178,6 +178,14 @@ def mock_sla(user: str) -> dict:
             "evidence": []}
 
 
+def mock_readiness(user: str) -> dict:
+    d = json.loads(user)
+    probs = d["problems"]
+    worst = [p for p in probs if p["status"] == "fail"] or probs
+    return {"summary": f"[MOCK] {d['verdict'].replace('_', ' ')}: {len(probs)} item(s) need attention; biggest is '{worst[0]['check']}'.",
+            "actions": [p["fix"] or p["check"] for p in worst[:3]]}
+
+
 class MockClient:
     is_mock = True
 
@@ -188,7 +196,7 @@ class MockClient:
     def chat(self, task: str, system: str, user: str, max_tokens: int = 900) -> Reply:
         fn = {"analyze": mock_analyze, "second_opinion": mock_second,
               "parse_rules": mock_rules, "explain_conflicts": mock_explain,
-              "sla_explain": mock_sla}[task]
+              "sla_explain": mock_sla, "readiness": mock_readiness}[task]
         text = json.dumps(fn(user))
         pt = estimate_input_tokens(system, user)
         ct = len(text) // 4

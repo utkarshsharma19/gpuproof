@@ -11,7 +11,7 @@ H = {"X-GPUProof": "1"}
 @pytest.fixture(scope="module")
 def app(tmp_path_factory):
     d = tmp_path_factory.mktemp("flows")
-    os.environ.update(GPUPROOF_DATA_DIR=str(d), GPUPROOF_DB=str(d / "app.db"), GPUPROOF_TRACE_DIR=str(d / "traces"))
+    os.environ.update(GPUPROOF_DATA_DIR=str(d), GPUPROOF_DB=str(d / "app.db"), GPUPROOF_TRACE_DIR=str(d / "traces"), GPUPROOF_SCHEDULER="0")
     from gpuproof import cli, llm, synth
     from gpuproof.agent import scan
     from gpuproof.clusters import generate_clusters
@@ -159,3 +159,88 @@ def test_delivery_mismatch_goes_to_dispute_and_refund(app):
     post(s2, f"/api/deals/{d['id']}/act", {"action": "refund"}, code=409)
     d = post(root, f"/api/deals/{d['id']}/act", {"action": "refund"})
     assert d["status"] == "refunded" and server.GPUS[gid]["gpu"]["listing"]["owner"] == owner_ref
+
+
+def test_pool_two_owners_rent_and_split(app):
+    """Two owners pool GPUs; renter rents across both; revenue splits by GPU rate minus manager fee."""
+    server, login, clusters = app
+    st = server.STORE
+    # two owners, each with standalone healthy GPUs
+    rows = [r for r in server.ROWS if r["verdict"] == "healthy" and r["id"].startswith("gpu-") and r["id"] not in server.busy_gpus()]
+    from collections import Counter
+    cnt = Counter(r["owner"] for r in rows)
+    owners = sorted(o for o, n in cnt.items() if n >= 2)[:2]
+    if len(owners) < 2:  # small test fleet: give the second owner two GPUs
+        extra = [r for r in rows if r["owner"] != owners[0]][:2]
+        for r in extra:
+            r["owner"] = "owner-zz"; server.GPUS[r["id"]]["gpu"]["listing"]["owner"] = "owner-zz"
+        owners = [owners[0], "owner-zz"]
+    a_ids = [r["id"] for r in rows if r["owner"] == owners[0]][:2]
+    b_ids = [r["id"] for r in rows if r["owner"] == owners[1]][:2]
+    st.create_user("ownA", "ownA-pass-123", "owner", owners[0]); st.create_user("ownB", "ownB-pass-123", "owner", owners[1])
+    A, B, alice = login("ownA", "ownA-pass-123"), login("ownB", "ownB-pass-123"), login("alice", "alice-pass-123")
+    p = post(A, "/api/pools", {"name": "Friends pool", "gpu_ids": a_ids, "invite": ["ownB"], "for_rent": True, "for_sale": True})
+    pid = p["id"]
+    assert p["status"] == "forming" and len(p["members"]) == 2
+    post(B, f"/api/pools/{pid}/contribute", {"gpu_ids": a_ids}, code=404)          # cannot contribute someone else's GPUs
+    p = post(B, f"/api/pools/{pid}/contribute", {"gpu_ids": b_ids})
+    h = p["terms_hash"]
+    post(alice, f"/api/pools/{pid}/rent", {"count": 3, "hours": 2}, code=409)       # not signed yet
+    post(A, f"/api/pools/{pid}/sign", {"terms_hash": h, "agree": True})
+    p = post(B, f"/api/pools/{pid}/sign", {"terms_hash": h, "agree": True})
+    assert p["status"] == "active" and p["kind"] == "fleet" and p["gpus"] == 4
+    r = post(alice, f"/api/pools/{pid}/rent", {"count": 4, "hours": 2})
+    assert len(r["gpu_ids"]) == 4 and "fleet" in r["allocation"]
+    # pool manager signs the SLA for the pool; both members can see the rental
+    sla = alice.get(f"/api/slas/{r['sla']['id']}").json()
+    post(alice, f"/api/slas/{sla['id']}/sign", {"terms_hash": sla["terms_hash"], "agree": True})
+    post(A, f"/api/slas/{sla['id']}/sign", {"terms_hash": sla["terms_hash"], "agree": True})
+    assert B.get(f"/api/rentals/{r['id']}").status_code == 200
+    # readiness ran automatically and can be run manually
+    hist = alice.get(f"/api/readiness/rental/{r['id']}").json()
+    assert hist and {h["trigger"] for h in hist} >= {"rental created", "SLA signed, rental active"}
+    rep = post(alice, "/api/readiness", {"kind": "rental", "id": r["id"]})
+    names = {c["check"]: c["status"] for c in rep["checks"]}
+    assert names["SLA signed by both sides"] == "pass" and names["pool agreement signed by every member"] == "pass"
+    assert rep["analysis"]["summary"]
+    # end and check the ledger split
+    server.STORE.q("UPDATE rentals SET activated=? WHERE id=?", (__import__("time").time() - 3600, r["id"]))
+    post(alice, f"/api/rentals/{r['id']}/end", {"reason": "done"})
+    la, lb = A.get("/api/owner/ledger").json(), B.get("/api/owner/ledger").json()
+    total = server.STORE.q("SELECT total FROM rentals WHERE id=?", (r["id"],), one=True)["total"]
+    assert la["total"] > 0 and lb["total"] > 0 and round(la["total"] + lb["total"], 2) == round(total, 2)
+    # changing contributions clears signatures
+    p = post(A, f"/api/pools/{pid}/contribute", {"gpu_ids": a_ids[:1]})
+    assert p["status"] == "forming"
+
+
+def test_pool_sale_needs_every_seller(app):
+    server, login, clusters = app
+    A, B, bob = login("ownA", "ownA-pass-123"), login("ownB", "ownB-pass-123"), login("bob", "bob-pass-123")
+    pid = A.get("/api/pools").json()[0]["id"]
+    p = A.get(f"/api/pools/{pid}").json()
+    for c in (A, B):
+        post(c, f"/api/pools/{pid}/sign", {"terms_hash": p["terms_hash"], "agree": True})
+    d = post(bob, "/api/deals", {"pool_id": pid, "selection": "available"})
+    assert len(d["sellers"]) == 2
+    d = post(A, f"/api/deals/{d['id']}/act", {"action": "accept"})
+    assert d["status"] == "offered"                              # one of two accepted
+    post(B, f"/api/deals/{d['id']}/act", {"action": "counter", "amount": 5}, code=409)   # only the manager counters
+    d = post(B, f"/api/deals/{d['id']}/act", {"action": "accept"})
+    assert d["status"] in ("inspected", "inspection_failed")
+
+
+def test_readiness_redacts_security_for_strangers(app):
+    server, login, clusters = app
+    alice = login("alice", "alice-pass-123")
+    cid = clusters[3]["id"]
+    owner_ref = clusters[3]["owner"]
+    gid = clusters[3]["nodes"][0]["gpus"][0]
+    server.STORE.q("INSERT OR REPLACE INTO gpu_policy(gpu_id,owner_rules,owner_text,scope,version,updated) VALUES(?,?,?,?,?,?)",
+                   (gid, json.dumps([{"id": "o1", "party": "owner", "action": "allow", "direction": "inbound", "protocol": "tcp",
+                                      "ports": "22", "peer": {"type": "any", "value": "any"}, "source_text": "ssh", "note": ""}]),
+                    "ssh", json.dumps({"inbound_ports": "22", "protocols": ["tcp"], "require_specific_source": False,
+                                       "min_prefix": 8, "renter_may_change_outbound": False}), 1, 0))
+    rep = post(alice, "/api/readiness", {"kind": "cluster", "id": cid, "count": 8})
+    sec = [c for c in rep["checks"] if c["area"] == "security" and c["status"] != "pass"]
+    assert sec and all("details are shown to the owner" in c["detail"] for c in sec)
