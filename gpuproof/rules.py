@@ -190,8 +190,9 @@ def narrow(r: Rule, deny: Rule) -> list[Rule]:
                         for i, p in enumerate(parts)]
             # Too many pieces to list; the owner deny sits above it in the
             # policy, so the overlapping part stays blocked.
+            prev = r.note[len("except "):] + ", " if r.note.startswith("except ") else ""
             return [r.model_copy(update={"id": r.id + "n",
-                                         "note": f"kept below owner block of {deny.peer.value}"})]
+                                         "note": f"except {prev}{deny.peer.value}"})]
     # 3. Protocol: renter asked for any, owner blocked one protocol.
     if r.protocol == "any" and deny.protocol in ("tcp", "udp") and r.ports != "any":
         other = "udp" if deny.protocol == "tcp" else "tcp"
@@ -207,7 +208,8 @@ def describe(r: Rule | dict) -> str:
     ports = "" if r.ports == "any" else f" port{'s' if (',' in r.ports or '-' in r.ports) else ''} {r.ports}"
     where = "from" if r.direction == "inbound" else "to"
     peer = "anywhere" if r.peer.type == "any" else r.peer.value
-    return f"{verb} {r.direction} {proto}{ports} {where} {peer}"
+    tail = f" {r.note}" if r.note.startswith("except ") else ""
+    return f"{verb} {r.direction} {proto}{ports} {where} {peer}{tail}"
 
 
 def find_conflicts(owner: list[Rule], renter: list[Rule]) -> list[dict]:

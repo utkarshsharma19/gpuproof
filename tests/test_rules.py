@@ -145,3 +145,10 @@ def test_bad_output_retried_once():
     c = BadThenGood()
     rules = parse_rules(c, "owner", "no ssh")
     assert c.n == 2 and rules[0].ports == "22"
+
+
+def test_broad_renter_allow_keeps_owner_block_as_exception():
+    r = R(id="renter-1", party="renter", action="allow", ports="8888")
+    out = narrow(r, R(action="deny", protocol="any", ports="any", peer=("cidr", "10.0.0.0/8")))
+    from gpuproof.rules import describe
+    assert len(out) == 1 and describe(out[0]).endswith("from anywhere except 10.0.0.0/8")
