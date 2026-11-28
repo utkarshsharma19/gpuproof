@@ -55,9 +55,11 @@ class LLMError(RuntimeError):
     pass
 
 
-def usage_cost(prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0) -> float:
+def usage_cost(prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0,
+               prices: tuple | None = None) -> float:
+    p_in, p_cached, p_out = prices or (PRICE_IN, PRICE_CACHED, PRICE_OUT)
     fresh = max(prompt_tokens - cached_tokens, 0)
-    return (fresh * PRICE_IN + cached_tokens * PRICE_CACHED + completion_tokens * PRICE_OUT) / 1e6
+    return (fresh * p_in + cached_tokens * p_cached + completion_tokens * p_out) / 1e6
 
 
 def estimate_input_tokens(*texts: str) -> int:
@@ -143,19 +145,21 @@ class EmberClient:
     is_mock = False
 
     def __init__(self, budget: Budget, api_key: str, reasoning_effort: str = "low",
-                 timeout: float = 120.0):
+                 timeout: float = 120.0, base_url: str = BASE_URL, model: str = MODEL_ID,
+                 prices: tuple | None = None, trace_name: str = "trace.jsonl"):
         self.budget = budget
-        self.api_key = api_key
+        self.model = model
+        self.prices = prices or (PRICE_IN, PRICE_CACHED, PRICE_OUT)
         self.reasoning_effort = reasoning_effort
-        self.tracer = Tracer(TRACE_DIR / "trace.jsonl")
-        self.http = httpx.Client(base_url=BASE_URL, timeout=timeout,
+        self.tracer = Tracer(TRACE_DIR / trace_name)
+        self.http = httpx.Client(base_url=base_url, timeout=timeout,
                                  headers={"Authorization": f"Bearer {api_key}"})
         # Section 11 item 1: turned off automatically if the API rejects them.
         self.send_effort = True
         self.send_json_mode = True
 
     def _body(self, system: str, user: str, max_tokens: int) -> dict:
-        body = {"model": MODEL_ID,
+        body = {"model": self.model,
                 "messages": [{"role": "system", "content": system},
                              {"role": "user", "content": user}],
                 "max_completion_tokens": max_tokens}
@@ -169,7 +173,7 @@ class EmberClient:
         est_in = estimate_input_tokens(system, user)
         if est_in > MAX_INPUT_TOKENS:
             raise LLMError(f"input too large ({est_in} est. tokens); never send over 200K")
-        worst = usage_cost(est_in, max_tokens)
+        worst = usage_cost(est_in, max_tokens, prices=self.prices)
         last_err = None
         for attempt in range(4):
             held = self.budget.reserve(worst)
@@ -190,7 +194,7 @@ class EmberClient:
                 continue
             if r.status_code != 200:
                 self.budget.release(held)
-                self.tracer.log(task=task, model=MODEL_ID, system=system, user=user,
+                self.tracer.log(task=task, model=self.model, system=system, user=user,
                                 error=f"HTTP {r.status_code}: {r.text[:1000]}")
                 raise LLMError(f"HTTP {r.status_code}: {r.text[:500]}")
             data = r.json()
@@ -198,12 +202,12 @@ class EmberClient:
             pt = int(u.get("prompt_tokens", 0))
             ct = int(u.get("completion_tokens", 0))
             cached = int((u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0)
-            cost = usage_cost(pt, ct, cached)
+            cost = usage_cost(pt, ct, cached, self.prices)
             self.budget.record(task, pt, ct, cached, cost)
             self.budget.release(held)
             msg = (data.get("choices") or [{}])[0].get("message") or {}
             text = msg.get("content") or ""
-            self.tracer.log(task=task, model=MODEL_ID, system=system, user=user, response=text,
+            self.tracer.log(task=task, model=self.model, system=system, user=user, response=text,
                             usage=u, cost_usd=round(cost, 8),
                             finish_reason=(data.get("choices") or [{}])[0].get("finish_reason"))
             return Reply(text, pt, ct, cached, cost)
@@ -214,17 +218,42 @@ class EmberClient:
         if self.send_effort and "reasoning" in low:
             self.send_effort = False
             return True
-        if self.send_json_mode and "response_format" in low:
+        if self.send_json_mode and ("response_format" in low or "json" in low):
             self.send_json_mode = False
             return True
         return False
 
 
+def make_compare_client():
+    """Second provider for model comparison (default: Groq free tier, OpenAI compatible).
+
+    Uses its own spend file and trace so the Ember submission trace stays clean.
+    Free tier means price 0, but the budget still counts calls.
+    """
+    key = os.environ.get("COMPARE_API_KEY", "").strip()
+    if not key:
+        raise SystemExit("Set COMPARE_API_KEY in .env (Groq key from console.groq.com).")
+    base = os.environ.get("COMPARE_BASE_URL", "https://api.groq.com/openai/v1")
+    model = os.environ.get("COMPARE_MODEL", "llama-3.3-70b-versatile")
+    prices = tuple(float(x) for x in os.environ.get("COMPARE_PRICE", "0,0,0").split(","))
+    budget = Budget(limit_usd=float(os.environ.get("COMPARE_BUDGET_USD", "1.00")),
+                    path=TRACE_DIR / "spend_compare.json")
+    c = EmberClient(budget, key, base_url=base, model=model, prices=prices,
+                    trace_name="trace_compare.jsonl")
+    c.send_effort = False  # most other providers reject reasoning_effort
+    return c
+
+
+def live_enabled() -> bool:
+    """Ember is called only when explicitly switched on (GPUPROOF_LIVE=1 or --live)."""
+    return os.environ.get("GPUPROOF_LIVE", "") == "1"
+
+
 def make_client(budget: Budget | None = None, force_mock: bool = False):
-    """Real client if MODEL_API_KEY is set, otherwise the offline mock."""
+    """Real Ember only if MODEL_API_KEY is set AND live mode is on; otherwise the free mock."""
     budget = budget or Budget()
     key = os.environ.get("MODEL_API_KEY", "").strip()
-    if key and not force_mock:
+    if key and live_enabled() and not force_mock:
         return EmberClient(budget, key, os.environ.get("GPUPROOF_EFFORT", "low"))
     from .mock import MockClient
     return MockClient(budget)

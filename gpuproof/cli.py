@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from .agent import evaluate, load_verdicts, scan
-from .llm import MODEL_ID, ROOT, Budget, make_client
+from .llm import MODEL_ID, ROOT, Budget, make_client, make_compare_client
 from .synth import generate, load_fleet, write_fleet
 
 DATA = Path(os.environ.get("GPUPROOF_DATA_DIR", ROOT / "data"))
@@ -35,8 +35,13 @@ def main(argv=None):
     s.add_argument("--workers", type=int, default=4)
     s.add_argument("--no-second-opinion", action="store_true")
     s.add_argument("--mock", action="store_true", help="force the offline mock")
+    s.add_argument("--live", action="store_true", help="really call Muse Ember (costs money)")
+    s.add_argument("--compare", action="store_true",
+                   help="use the comparison model (COMPARE_* in .env) instead of Ember")
     e = sub.add_parser("eval", help="score verdicts against hidden truth")
     e.add_argument("--mock", action="store_true")
+    e.add_argument("--file", help="verdicts file to score (default: Ember's)")
+    sub.add_parser("compare", help="side-by-side accuracy of every verdicts file")
     sub.add_parser("spend", help="show real spend so far")
     a = p.parse_args(argv)
 
@@ -56,8 +61,20 @@ def main(argv=None):
         return
 
     if a.cmd == "scan":
+        if a.compare:
+            client = make_compare_client()
+            budget = client.budget
+            out = DATA / f"verdicts_compare_{client.model.replace('/', '_')}.jsonl"
+            print(f"comparison model {client.model}; Ember results are not touched")
+            stats = scan(client, load_fleet(FLEET), out, a.limit, a.workers, not a.no_second_opinion)
+            print(json.dumps(stats, indent=2))
+            return
+        if a.live:
+            os.environ["GPUPROOF_LIVE"] = "1"
         budget = Budget()
         client = make_client(budget, force_mock=a.mock)
+        if client.is_mock and not a.mock:
+            print("Using the free mock. Add --live to call Muse Ember.")
         if not client.is_mock and a.limit is None:
             print("Full live run. Make sure a --limit 20 smoke test passed first.")
         print(f"budget limit ${budget.limit:.2f}, spent so far ${budget.spent:.4f}")
@@ -75,9 +92,13 @@ def main(argv=None):
                   f"cached {st['cached_tokens'] / st['calls']:.0f}")
         return
 
+    if a.cmd == "compare":
+        compare_all()
+        return
+
     if a.cmd == "eval":
-        mock = a.mock or not os.environ.get("MODEL_API_KEY")
-        path = verdicts_path(mock)
+        mock = a.mock or not (DATA / "verdicts.jsonl").exists()
+        path = Path(a.file) if a.file else verdicts_path(mock)
         res = evaluate(load_fleet(FLEET), load_verdicts(path))
         print(f"eval of {path.name}{'  (MOCK: says nothing about real Ember)' if mock else ''}")
         conf = res.pop("confusion_truth_by_pred")
@@ -87,6 +108,17 @@ def main(argv=None):
         print("            " + " ".join(f"{c:>8s}" for c in cols))
         for t, row in conf.items():
             print(f"  {t:9s} " + " ".join(f"{row[c]:8d}" for c in cols))
+
+
+def compare_all():
+    fleet = load_fleet(FLEET)
+    keys = ["scanned", "failure_rate_pct", "exact_verdict_pct", "within_one_pct",
+            "fault_recall_pct", "false_alarm_pct", "evidence_dropped_pct"]
+    print(f"{'file':42s} " + " ".join(f"{k[:12]:>12s}" for k in keys))
+    for f in sorted(DATA.glob("verdicts*.jsonl")):
+        r = evaluate(fleet, load_verdicts(f))
+        # Only compare on GPUs every file has, or numbers are not comparable.
+        print(f"{f.name:42s} " + " ".join(f"{str(r[k]):>12s}" for k in keys))
 
 
 if __name__ == "__main__":

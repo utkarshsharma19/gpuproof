@@ -152,3 +152,43 @@ def test_broad_renter_allow_keeps_owner_block_as_exception():
     out = narrow(r, R(action="deny", protocol="any", ports="any", peer=("cidr", "10.0.0.0/8")))
     from gpuproof.rules import describe
     assert len(out) == 1 and describe(out[0]).endswith("from anywhere except 10.0.0.0/8")
+
+
+# ---- renter scope ----
+from gpuproof.rules import Scope, check_renter_rule
+
+
+def test_scope_accepts_inside():
+    out = check_renter_rule(R(party="renter", action="allow", ports="8888", peer=("cidr", "203.0.113.0/24")), Scope())
+    assert out["result"] == "accepted"
+
+
+def test_scope_refuses_whole_internet():
+    out = check_renter_rule(R(party="renter", action="allow", ports="8888"), Scope())
+    assert out["result"] == "refused"
+
+
+def test_scope_refuses_wide_network():
+    out = check_renter_rule(R(party="renter", action="allow", ports="22", peer=("cidr", "10.0.0.0/8")), Scope())
+    assert out["result"] == "refused" and "too wide" in out["reasons"][0]
+
+
+def test_scope_narrows_ports_and_protocol():
+    out = check_renter_rule(R(party="renter", action="allow", protocol="any", ports="8000-9500",
+                              peer=("cidr", "203.0.113.0/24")), Scope())
+    assert out["result"] == "narrowed" and out["rule"].ports == "8000-8999" and out["rule"].protocol == "tcp"
+
+
+def test_scope_refuses_ports_outside():
+    out = check_renter_rule(R(party="renter", action="allow", ports="3389", peer=("cidr", "203.0.113.5/32")), Scope())
+    assert out["result"] == "refused"
+
+
+def test_renter_block_always_ok_and_outbound_locked():
+    assert check_renter_rule(R(party="renter", action="deny", ports="any"), Scope())["result"] == "accepted"
+    assert check_renter_rule(R(party="renter", action="allow", direction="outbound"), Scope())["result"] == "refused"
+
+
+def test_scope_refuses_host():
+    out = check_renter_rule(R(party="renter", action="allow", peer=("host", "my.example.com")), Scope())
+    assert out["result"] == "refused"

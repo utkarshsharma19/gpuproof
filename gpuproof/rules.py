@@ -329,3 +329,75 @@ def explain_conflicts(client, conflicts: list[dict]) -> list[dict]:
         # The fix itself always comes from code; Ember only rewords it.
         c["proposal_plain"] = str(e.get("proposal") or c["proposal_text"])[:400]
     return conflicts
+
+
+# ---------- two tiers: owner security rules + renter scope ----------
+
+class Scope(BaseModel):
+    """What the owner lets a renter open. Set by the owner only, from a form (no model call)."""
+    inbound_ports: str = "22,8000-8999"
+    protocols: list[Literal["tcp", "udp", "icmp"]] = ["tcp"]
+    require_specific_source: bool = True   # renter may not open a port to the whole internet
+    min_prefix: int = Field(default=16, ge=0, le=32)  # smallest network size a renter may allow
+    renter_may_change_outbound: bool = False
+
+    @field_validator("inbound_ports")
+    @classmethod
+    def _p(cls, v):
+        return format_ports(parse_ports(v))
+
+
+def check_renter_rule(rule: Rule, scope: Scope) -> dict:
+    """Decide one renter rule against the owner's scope.
+
+    Returns {"result": "accepted"|"narrowed"|"refused", "reasons": [...], "rule": Rule|None}.
+    Renter blocks are always accepted: a renter can always make things stricter.
+    Owner security denies are applied later by effective_policy, so they always win.
+    """
+    if rule.action == "deny":
+        return {"result": "accepted", "reasons": ["Blocking traffic is always allowed."], "rule": rule}
+    if rule.direction == "outbound":
+        if scope.renter_may_change_outbound:
+            return {"result": "accepted", "reasons": ["Owner lets renters set outbound rules."], "rule": rule}
+        return {"result": "refused", "rule": None,
+                "reasons": ["The owner does not let renters change outbound rules. "
+                            "Outbound traffic is already allowed unless the owner blocks it."]}
+    reasons, fixed = [], {}
+    # protocol
+    if rule.protocol == "any":
+        if len(scope.protocols) == 1:
+            fixed["protocol"] = scope.protocols[0]
+            reasons.append(f"Protocol narrowed to {scope.protocols[0].upper()}, the only one the owner allows.")
+        else:
+            return {"result": "refused", "rule": None,
+                    "reasons": ["Pick one protocol (TCP or UDP). Opening every protocol is not allowed."]}
+    elif rule.protocol not in scope.protocols:
+        return {"result": "refused", "rule": None,
+                "reasons": [f"The owner does not let renters open {rule.protocol.upper()}."]}
+    proto = fixed.get("protocol", rule.protocol)
+    # ports
+    if proto != "icmp":
+        inside = _ports_intersect(rule.port_ranges(), parse_ports(scope.inbound_ports))
+        if not inside:
+            return {"result": "refused", "rule": None,
+                    "reasons": [f"Ports {rule.ports} are outside what the owner allows ({scope.inbound_ports})."]}
+        if inside != rule.port_ranges():
+            fixed["ports"] = format_ports(inside)
+            reasons.append(f"Ports narrowed to {fixed['ports']}, inside the owner's allowed ports.")
+    # source
+    if rule.peer.type == "any" and scope.require_specific_source:
+        return {"result": "refused", "rule": None,
+                "reasons": ["Opening a port to the whole internet is not allowed. Name your IP or network, "
+                            "for example 203.0.113.0/24."]}
+    if rule.peer.type == "host":
+        return {"result": "refused", "rule": None,
+                "reasons": ["Use an IP address or range, not a host name. Host names can change and cannot be checked."]}
+    if rule.peer.type == "cidr":
+        net = ipaddress.ip_network(rule.peer.value)
+        if net.version == 4 and net.prefixlen < scope.min_prefix:
+            return {"result": "refused", "rule": None,
+                    "reasons": [f"{net} is too wide. The owner allows networks of /{scope.min_prefix} or smaller."]}
+    if fixed:
+        return {"result": "narrowed", "reasons": reasons,
+                "rule": rule.model_copy(update={**fixed, "note": "narrowed to owner scope"})}
+    return {"result": "accepted", "reasons": ["Inside the owner's allowed scope."], "rule": rule}
