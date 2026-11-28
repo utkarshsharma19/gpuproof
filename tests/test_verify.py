@@ -84,6 +84,7 @@ def test_consistency_passes_real_looking_data():
 def test_consistency_catches_fakes():
     assert status(consistency_checks([parse_any(csv_rows(T0, 30, ecc=lambda i: 30 - i))], "Tesla T4"), "counters only go up") == "fail"
     assert status(consistency_checks([parse_any(csv_rows(T0, 30, temp=lambda i: 65, power=lambda i: 50))], "Tesla T4"), "signal looks natural") == "fail"
+    assert status(consistency_checks([parse_any(csv_rows(T0, 30, temp=lambda i: 38))], "Tesla T4"), "signal looks natural") == "warn"
     assert status(consistency_checks([parse_any(csv_rows(T0, 30, temp=lambda i: 140))], "Tesla T4"), "values in physical range") == "fail"
     assert status(consistency_checks([parse_any(csv_rows(T0, 30, name="NVIDIA H100 80GB HBM3"))], "NVIDIA H100 80GB HBM3"), "model matches power limit") == "fail"
     assert status(consistency_checks([parse_any(csv_rows(T0, 30, util=lambda i: 99, power=lambda i: 5 + i % 3))], "Tesla T4"), "physics agree") == "warn"
@@ -121,3 +122,16 @@ def test_levels():
     assert level(True, True, passing, {"ok": True, "time": time.time() - 40 * 86400}) == 2
     assert level(True, True, [{"status": "fail"}], None) == 1
     assert level(False, True, passing, None) == 0
+
+
+def test_local_clock_offset_is_respected(keys):
+    priv, pub = keys
+    # samples stamped 10:00-10:15 local time on a UTC-5 machine = 15:00-15:15 UTC; signed at 15:20 UTC: fine
+    b = ak.make_batch(private_b64=priv, public_b64=pub, seq=1, prev=ZERO, source="nvidia-smi-csv",
+                      payload=csv_rows(T0, 30), live=True, created="2026-11-28T15:20:00+00:00", utc_offset=-5 * 3600)
+    c = consistency_checks([parse_any(b["payload"])], "Tesla T4", [b])
+    assert status(c, "timing is consistent") == "pass"
+    # same samples claimed as UTC but signed hours earlier: dated after signing
+    b2 = ak.make_batch(private_b64=priv, public_b64=pub, seq=1, prev=ZERO, source="nvidia-smi-csv",
+                       payload=csv_rows(T0, 30), live=True, created="2026-11-28T08:00:00+00:00", utc_offset=0)
+    assert status(consistency_checks([parse_any(b2["payload"])], "Tesla T4", [b2]), "timing is consistent") == "fail"

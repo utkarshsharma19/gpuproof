@@ -14,6 +14,11 @@ AGENT = Path(__file__).resolve().parent.parent / "gpuproof" / "agentkit.py"
 FAKE = """#!/usr/bin/env python3
 import sys, time, datetime, random
 fmt = [a for a in sys.argv if a.startswith("--format=")][0]
+q = [a for a in sys.argv if a.startswith("--query-gpu=")][0][12:]
+if "clocks_event_reasons" in q:
+    sys.exit(2)  # pretend to be an older driver that only knows clocks_throttle_reasons
+if "," not in q:
+    print("1"); sys.exit(0)
 n = int(time.time() * 10) % 1000
 row = f"{datetime.datetime.now().strftime('%Y/%m/%d %H:%M:%S.%f')[:-3]}, Tesla T4, GPU-abc, {55 + random.randint(0, 9)}, {30 + random.random() * 30:.2f} W, 70.00 W, {random.randint(10, 95)} %, Not Active, Not Active, Not Active, {n // 100}, 0, 16"
 if "noheader" not in fmt:

@@ -134,7 +134,7 @@ def test_owner_must_use_signed_agent(srv):
         out = []
         for p in payloads:
             b = ak.make_batch(private_b64=priv, public_b64=pub, seq=start_seq + 1, prev=prev,
-                              source="nvidia-smi-csv", payload=p, live=True, created="2026-11-28T12:00:00+00:00")
+                              source="nvidia-smi-csv", payload=p, live=True, created="2026-11-28T12:00:00+00:00", utc_offset=0)
             out.append(json.dumps(b)); start_seq, prev = b["seq"], ak.entry_hash(b)
         return out, start_seq, prev
 

@@ -30,10 +30,29 @@ from pathlib import Path
 
 VERSION = 1
 ZERO = "0" * 64
-NVSMI_FIELDS = ("timestamp,name,uuid,temperature.gpu,power.draw,power.limit,utilization.gpu,"
-                "clocks_throttle_reasons.hw_thermal_slowdown,clocks_throttle_reasons.sw_thermal_slowdown,"
-                "clocks_throttle_reasons.sw_power_cap,ecc.errors.corrected.volatile.total,"
-                "ecc.errors.uncorrected.volatile.total,pcie.link.width.current")
+NVSMI_WANT = ["timestamp", "name", "uuid", "temperature.gpu", "power.draw", "power.limit", "utilization.gpu",
+              # newer drivers call these clocks_event_reasons; older ones clocks_throttle_reasons
+              ("clocks_event_reasons.hw_thermal_slowdown", "clocks_throttle_reasons.hw_thermal_slowdown"),
+              ("clocks_event_reasons.sw_thermal_slowdown", "clocks_throttle_reasons.sw_thermal_slowdown"),
+              ("clocks_event_reasons.sw_power_cap", "clocks_throttle_reasons.sw_power_cap"),
+              "ecc.errors.corrected.volatile.total", "ecc.errors.uncorrected.volatile.total",
+              "pcie.link.width.current"]
+
+
+def supported_fields() -> str:
+    """Ask the driver which fields it knows. One unknown field makes nvidia-smi fail entirely."""
+    def ok(f):
+        return subprocess.run(["nvidia-smi", f"--query-gpu={f}", "--format=csv,noheader"],
+                              capture_output=True, text=True, timeout=20).returncode == 0
+    keep = []
+    for f in NVSMI_WANT:
+        for name in (f if isinstance(f, tuple) else (f,)):
+            if ok(name):
+                keep.append(name)
+                break
+    if "timestamp" not in keep or "temperature.gpu" not in keep:
+        raise RuntimeError("nvidia-smi does not report timestamp/temperature on this machine")
+    return ",".join(keep)
 
 
 # ---------------- signing primitives (shared with the server) ----------------
@@ -84,11 +103,16 @@ def verify_sig(obj: dict, public_b64: str) -> bool:
         return False
 
 
+def local_utc_offset() -> int:
+    """Seconds the machine's local clock is ahead of UTC (nvidia-smi timestamps are local time)."""
+    return int(datetime.now().astimezone().utcoffset().total_seconds())
+
+
 def make_batch(*, private_b64: str, public_b64: str, seq: int, prev: str, source: str, payload: str,
-               live: bool, created: str | None = None) -> dict:
+               live: bool, created: str | None = None, utc_offset: int | None = None) -> dict:
     body = {"v": VERSION, "agent_id": agent_id_for(public_b64), "seq": seq, "prev": prev,
             "created": created or datetime.now(timezone.utc).isoformat(), "source": source,
-            "live": live, "payload": payload,
+            "live": live, "payload": payload, "utc_offset": local_utc_offset() if utc_offset is None else utc_offset,
             "payload_sha256": hashlib.sha256(payload.encode()).hexdigest()}
     return sign(body, private_b64)
 
@@ -141,9 +165,9 @@ def run_challenge(ch: dict, reps: int = 10) -> dict:
 
 # ---------------- sources ----------------
 
-def sample_nvidia_smi(header: bool) -> str:
+def sample_nvidia_smi(header: bool, fields: str) -> str:
     fmt = "csv" if header else "csv,noheader"
-    out = subprocess.run(["nvidia-smi", f"--query-gpu={NVSMI_FIELDS}", f"--format={fmt}"],
+    out = subprocess.run(["nvidia-smi", f"--query-gpu={fields}", f"--format={fmt}"],
                          capture_output=True, text=True, timeout=20)
     if out.returncode != 0:
         raise RuntimeError(out.stderr.strip() or "nvidia-smi failed")
@@ -197,13 +221,16 @@ def cmd_collect(a):
     end = time.time() + a.minutes * 60
     per_batch = max(1, int(a.batch_minutes * 60 / a.interval))
     source = {"nvidia-smi": "nvidia-smi-csv", "dcgm": "dcgm-exporter", "sflow-rt": "sflow"}[a.source]
+    fields = supported_fields() if a.source == "nvidia-smi" else ""
+    if fields:
+        print(f"fields: {fields}", file=sys.stderr)
     print(f"collecting every {a.interval}s, signing every {per_batch} samples -> {out}", file=sys.stderr)
     while time.time() < end:
         chunk = []
         for i in range(per_batch):
             try:
                 if a.source == "nvidia-smi":
-                    chunk.append(sample_nvidia_smi(header=(i == 0)))
+                    chunk.append(sample_nvidia_smi(header=(i == 0), fields=fields))
                 else:
                     chunk.append(sample_http(a.url, sflow_rt=a.source == "sflow-rt"))
             except Exception as e:

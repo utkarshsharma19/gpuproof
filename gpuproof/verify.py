@@ -119,16 +119,20 @@ def consistency_checks(results: list[ParseResult], model: str, batches: list[dic
     add("values in physical range", "fail" if bad else "pass",
         f"{len(bad)} impossible value(s), e.g. {bad[0]}." if bad else "All values are physically possible.")
 
-    # flat lines look generated
-    flat = []
+    # flat lines look generated. An idle card can hold one temperature for minutes, but its
+    # power reading still jitters; both perfectly flat is not what real sensors do.
+    flat = set()
     for g, ss in by_gpu.items():
         if len(ss) >= 20:
             for k in ("temp_c", "power_w"):
                 xs = [s.metrics[k] for s in ss if k in s.metrics]
                 if len(xs) >= 20 and len(set(xs)) <= 1:
-                    flat.append(k)
-    add("signal looks natural", "fail" if flat else "pass",
-        f"{', '.join(flat)} never changed over 20+ samples. Real sensors drift." if flat else "Sensor values vary naturally.")
+                    flat.add(k)
+    status = "fail" if flat == {"temp_c", "power_w"} else "warn" if flat else "pass"
+    add("signal looks natural", status,
+        "Temperature and power never changed over 20+ samples. Real sensors drift." if status == "fail"
+        else f"{', '.join(sorted(flat))} stayed constant (normal for an idle card; run a load for a stronger check)."
+        if flat else "Sensor values vary naturally.")
 
     # physics: busy GPU must draw power; hotter when drawing more
     phys = "pass"; detail = "Power, load and temperature move together."
@@ -156,10 +160,12 @@ def consistency_checks(results: list[ParseResult], model: str, batches: list[dic
             if med > 0 and sum(g > 10 * med for g in gaps) > len(gaps) * 0.2:
                 tbad.append("many long gaps in sampling")
     if batches:
+        from datetime import timedelta
         from .ingest.parsers.common import parse_time
-        last = max(s.t for s in samples)
+        offset = timedelta(seconds=int(batches[-1].get("utc_offset") or 0))
+        last = max(s.t for s in samples) - offset   # sample clock is local; batch time is UTC
         made = max((parse_time(b.get("created")) for b in batches if b.get("created")), default=None)
-        if made and last > made.replace(tzinfo=None) and (last - made.replace(tzinfo=None)).total_seconds() > 120:
+        if made and (last - made.replace(tzinfo=None)).total_seconds() > 120:
             tbad.append("samples are dated after the batch was signed")
     add("timing is consistent", "fail" if tbad else "pass", "; ".join(sorted(set(tbad))) if tbad else "Samples are in order and on a steady cadence.")
 
