@@ -43,6 +43,7 @@ def main(argv=None):
     e.add_argument("--file", help="verdicts file to score (default: Ember's)")
     sub.add_parser("compare", help="side-by-side accuracy of every verdicts file")
     sub.add_parser("spend", help="show real spend so far")
+    sub.add_parser("seed-users", help="create demo owner/renter/admin accounts (passwords to data/demo_accounts.txt)")
     a = p.parse_args(argv)
 
     if a.cmd == "generate":
@@ -53,6 +54,27 @@ def main(argv=None):
         print(f"wrote {len(fleet)} synthetic GPUs to {FLEET} (seed {a.seed})")
         for k, v in sorted(mix.items()):
             print(f"  {k:20s} {v}")
+        return
+
+    if a.cmd == "seed-users":
+        import secrets
+        from .store import Store
+        st = Store(Path(os.environ.get("GPUPROOF_DB", DATA / "app.db")))
+        lines = []
+        for name, role, ref in (("demo-owner", "owner", "owner-042"), ("demo-renter", "renter", None),
+                                ("admin", "admin", None)):
+            if st.get_user_by_name(name):
+                print(f"{name} already exists, skipped")
+                continue
+            pw = secrets.token_urlsafe(12)
+            st.create_user(name, pw, role, ref)
+            lines.append(f"{name}\t{role}\t{pw}")
+        if lines:
+            out = DATA / "demo_accounts.txt"
+            with out.open("a") as f:
+                f.write("\n".join(lines) + "\n")
+            os.chmod(out, 0o600)
+            print(f"created {len(lines)} accounts; passwords are in {out} (gitignored, owner-only)")
         return
 
     if a.cmd == "spend":

@@ -7,3 +7,5 @@ traces/trace_mock.jsonl
 traces/*.tmp
 .env
 .DS_Store
+data/*.db*
+data/demo_accounts.txt
