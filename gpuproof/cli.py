@@ -1,0 +1,89 @@
+"""python -m gpuproof.cli generate | scan | eval | spend"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from .agent import evaluate, load_verdicts, scan
+from .llm import ROOT, Budget, make_client
+from .synth import generate, load_fleet, write_fleet
+
+DATA = Path(os.environ.get("GPUPROOF_DATA_DIR", ROOT / "data"))
+FLEET = DATA / "fleet.jsonl"
+
+
+def verdicts_path(mock: bool) -> Path:
+    # Mock results never mix with real ones.
+    return DATA / ("verdicts_mock.jsonl" if mock else "verdicts.jsonl")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="gpuproof")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    g = sub.add_parser("generate", help="make the synthetic fleet")
+    g.add_argument("-n", type=int, default=2000)
+    g.add_argument("--seed", type=int, default=7)
+    s = sub.add_parser("scan", help="analyze GPUs with Ember (resumable)")
+    s.add_argument("--limit", type=int)
+    s.add_argument("--workers", type=int, default=4)
+    s.add_argument("--no-second-opinion", action="store_true")
+    s.add_argument("--mock", action="store_true", help="force the offline mock")
+    e = sub.add_parser("eval", help="score verdicts against hidden truth")
+    e.add_argument("--mock", action="store_true")
+    sub.add_parser("spend", help="show real spend so far")
+    a = p.parse_args(argv)
+
+    if a.cmd == "generate":
+        fleet = generate(a.n, a.seed)
+        write_fleet(FLEET, fleet)
+        from collections import Counter
+        mix = Counter(f"{x['truth']['fault']}/{x['truth']['verdict']}" for x in fleet)
+        print(f"wrote {len(fleet)} synthetic GPUs to {FLEET} (seed {a.seed})")
+        for k, v in sorted(mix.items()):
+            print(f"  {k:20s} {v}")
+        return
+
+    if a.cmd == "spend":
+        b = Budget()
+        print(json.dumps({"limit_usd": b.limit, **b.state}, indent=2))
+        return
+
+    if a.cmd == "scan":
+        budget = Budget()
+        client = make_client(budget, force_mock=a.mock)
+        if not client.is_mock and a.limit is None:
+            print("Full live run. Make sure a --limit 20 smoke test passed first.")
+        print(f"budget limit ${budget.limit:.2f}, spent so far ${budget.spent:.4f}")
+        stats = scan(client, load_fleet(FLEET), verdicts_path(client.is_mock), a.limit,
+                     a.workers, not a.no_second_opinion)
+        print(json.dumps(stats, indent=2))
+        if not client.is_mock and budget.state["calls"]:
+            st = budget.state
+            n = max(st["by_task"].get("analyze", {}).get("calls", 0), 1)
+            per = st["spent_usd"] / n
+            print(f"avg per GPU (incl. second opinions): ${per:.6f}; "
+                  f"projected 2,000 GPUs: ${per * 2000:.3f}")
+            print(f"avg tokens per call: in {st['prompt_tokens'] / st['calls']:.0f}, "
+                  f"out {st['completion_tokens'] / st['calls']:.0f}, "
+                  f"cached {st['cached_tokens'] / st['calls']:.0f}")
+        return
+
+    if a.cmd == "eval":
+        mock = a.mock or not os.environ.get("MODEL_API_KEY")
+        path = verdicts_path(mock)
+        res = evaluate(load_fleet(FLEET), load_verdicts(path))
+        print(f"eval of {path.name}{'  (MOCK: says nothing about real Ember)' if mock else ''}")
+        conf = res.pop("confusion_truth_by_pred")
+        print(json.dumps(res, indent=2))
+        print("confusion (rows = truth, cols = predicted):")
+        cols = list(conf)
+        print("            " + " ".join(f"{c:>8s}" for c in cols))
+        for t, row in conf.items():
+            print(f"  {t:9s} " + " ".join(f"{row[c]:8d}" for c in cols))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

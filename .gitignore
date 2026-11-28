@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+data/*.jsonl
+traces/trace_mock.jsonl
+traces/*.tmp
+.env
+.DS_Store

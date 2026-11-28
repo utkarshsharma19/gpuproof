@@ -1,0 +1,225 @@
+"""Muse Ember client with a hard budget guard and a full call trace.
+
+Every real call goes through Budget.reserve() first. If the worst-case cost of
+the call would push total spend past the limit, the call is refused.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+
+ROOT = Path(__file__).resolve().parent.parent
+TRACE_DIR = Path(os.environ.get("GPUPROOF_TRACE_DIR", ROOT / "traces"))
+
+BASE_URL = os.environ.get("MODEL_BASE_URL", "https://api.meta.ai/v1")
+MODEL_ID = os.environ.get("MODEL_ID", "muse-ember-1.0")
+
+# USD per 1M tokens (spec section 7)
+PRICE_IN = 0.10
+PRICE_CACHED = 0.004
+PRICE_OUT = 0.50
+MAX_INPUT_TOKENS = 200_000  # above this the whole request is billed higher
+
+
+class BudgetExceeded(RuntimeError):
+    pass
+
+
+class LLMError(RuntimeError):
+    pass
+
+
+def usage_cost(prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0) -> float:
+    fresh = max(prompt_tokens - cached_tokens, 0)
+    return (fresh * PRICE_IN + cached_tokens * PRICE_CACHED + completion_tokens * PRICE_OUT) / 1e6
+
+
+def estimate_input_tokens(*texts: str) -> int:
+    # characters / 3 is pessimistic on purpose
+    return sum(len(t) for t in texts) // 3 + 16
+
+
+class Budget:
+    """Persistent spend tracker. Thread safe. Saves after every call."""
+
+    def __init__(self, limit_usd: float | None = None, path: Path | None = None):
+        if limit_usd is None:
+            limit_usd = float(os.environ.get("GPUPROOF_BUDGET_USD", "8.00"))
+        self.limit = limit_usd
+        self.path = Path(path) if path else TRACE_DIR / "spend.json"
+        self._lock = threading.Lock()
+        self._reserved = 0.0
+        self.state = {"spent_usd": 0.0, "calls": 0, "prompt_tokens": 0,
+                      "completion_tokens": 0, "cached_tokens": 0, "by_task": {}}
+        if self.path.exists():
+            self.state.update(json.loads(self.path.read_text()))
+
+    @property
+    def spent(self) -> float:
+        return self.state["spent_usd"]
+
+    def reserve(self, worst_case_usd: float) -> float:
+        with self._lock:
+            if self.state["spent_usd"] + self._reserved + worst_case_usd > self.limit:
+                raise BudgetExceeded(
+                    f"refused: spent ${self.state['spent_usd']:.4f} + reserved ${self._reserved:.4f}"
+                    f" + this call ${worst_case_usd:.4f} > limit ${self.limit:.2f}")
+            self._reserved += worst_case_usd
+            return worst_case_usd
+
+    def release(self, amount: float) -> None:
+        with self._lock:
+            self._reserved = max(self._reserved - amount, 0.0)
+
+    def record(self, task: str, prompt_tokens: int, completion_tokens: int,
+               cached_tokens: int, cost: float) -> None:
+        with self._lock:
+            s = self.state
+            s["spent_usd"] = round(s["spent_usd"] + cost, 8)
+            s["calls"] += 1
+            s["prompt_tokens"] += prompt_tokens
+            s["completion_tokens"] += completion_tokens
+            s["cached_tokens"] += cached_tokens
+            t = s["by_task"].setdefault(task, {"calls": 0, "usd": 0.0})
+            t["calls"] += 1
+            t["usd"] = round(t["usd"] + cost, 8)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(s, indent=2))
+            tmp.replace(self.path)
+
+
+class Tracer:
+    def __init__(self, path: Path):
+        self.path = path
+        self._lock = threading.Lock()
+
+    def log(self, **row) -> None:
+        row = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), **row}
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("a") as f:
+                f.write(json.dumps(row) + "\n")
+
+
+@dataclass
+class Reply:
+    text: str
+    prompt_tokens: int
+    completion_tokens: int
+    cached_tokens: int
+    cost: float
+
+
+class EmberClient:
+    """OpenAI-compatible chat client for Muse Ember."""
+
+    is_mock = False
+
+    def __init__(self, budget: Budget, api_key: str, reasoning_effort: str = "low",
+                 timeout: float = 120.0):
+        self.budget = budget
+        self.api_key = api_key
+        self.reasoning_effort = reasoning_effort
+        self.tracer = Tracer(TRACE_DIR / "trace.jsonl")
+        self.http = httpx.Client(base_url=BASE_URL, timeout=timeout,
+                                 headers={"Authorization": f"Bearer {api_key}"})
+        # Section 11 item 1: turned off automatically if the API rejects them.
+        self.send_effort = True
+        self.send_json_mode = True
+
+    def _body(self, system: str, user: str, max_tokens: int) -> dict:
+        body = {"model": MODEL_ID,
+                "messages": [{"role": "system", "content": system},
+                             {"role": "user", "content": user}],
+                "max_completion_tokens": max_tokens}
+        if self.send_effort:
+            body["reasoning_effort"] = self.reasoning_effort
+        if self.send_json_mode:
+            body["response_format"] = {"type": "json_object"}
+        return body
+
+    def chat(self, task: str, system: str, user: str, max_tokens: int = 900) -> Reply:
+        est_in = estimate_input_tokens(system, user)
+        if est_in > MAX_INPUT_TOKENS:
+            raise LLMError(f"input too large ({est_in} est. tokens); never send over 200K")
+        worst = usage_cost(est_in, max_tokens)
+        last_err = None
+        for attempt in range(4):
+            held = self.budget.reserve(worst)
+            try:
+                r = self.http.post("/chat/completions", json=self._body(system, user, max_tokens))
+            except httpx.HTTPError as e:
+                self.budget.release(held)
+                last_err = e
+                time.sleep(2 ** attempt)
+                continue
+            if r.status_code == 400 and self._drop_rejected_param(r.text):
+                self.budget.release(held)
+                continue
+            if r.status_code in (429, 500, 502, 503, 504):
+                self.budget.release(held)
+                last_err = LLMError(f"HTTP {r.status_code}: {r.text[:300]}")
+                time.sleep(2 ** attempt + 1)
+                continue
+            if r.status_code != 200:
+                self.budget.release(held)
+                self.tracer.log(task=task, model=MODEL_ID, system=system, user=user,
+                                error=f"HTTP {r.status_code}: {r.text[:1000]}")
+                raise LLMError(f"HTTP {r.status_code}: {r.text[:500]}")
+            data = r.json()
+            u = data.get("usage") or {}
+            pt = int(u.get("prompt_tokens", 0))
+            ct = int(u.get("completion_tokens", 0))
+            cached = int((u.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0)
+            cost = usage_cost(pt, ct, cached)
+            self.budget.record(task, pt, ct, cached, cost)
+            self.budget.release(held)
+            msg = (data.get("choices") or [{}])[0].get("message") or {}
+            text = msg.get("content") or ""
+            self.tracer.log(task=task, model=MODEL_ID, system=system, user=user, response=text,
+                            usage=u, cost_usd=round(cost, 8),
+                            finish_reason=(data.get("choices") or [{}])[0].get("finish_reason"))
+            return Reply(text, pt, ct, cached, cost)
+        raise LLMError(f"gave up after retries: {last_err}")
+
+    def _drop_rejected_param(self, err_text: str) -> bool:
+        low = err_text.lower()
+        if self.send_effort and "reasoning" in low:
+            self.send_effort = False
+            return True
+        if self.send_json_mode and "response_format" in low:
+            self.send_json_mode = False
+            return True
+        return False
+
+
+def make_client(budget: Budget | None = None, force_mock: bool = False):
+    """Real client if MODEL_API_KEY is set, otherwise the offline mock."""
+    budget = budget or Budget()
+    key = os.environ.get("MODEL_API_KEY", "").strip()
+    if key and not force_mock:
+        return EmberClient(budget, key, os.environ.get("GPUPROOF_EFFORT", "low"))
+    from .mock import MockClient
+    return MockClient(budget)
+
+
+def parse_json(text: str) -> dict:
+    """Parse model output as JSON, tolerating code fences or leading prose."""
+    t = text.strip()
+    if t.startswith("```"):
+        t = t.strip("`")
+        t = t[t.find("\n") + 1:] if "\n" in t else t
+    try:
+        return json.loads(t)
+    except json.JSONDecodeError:
+        a, b = t.find("{"), t.rfind("}")
+        if a >= 0 and b > a:
+            return json.loads(t[a:b + 1])
+        raise
