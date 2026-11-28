@@ -182,7 +182,7 @@ def _model_error(e: Exception):
 # ---------------- pages (React build in web/dist) ----------------
 
 DIST = WEB / "dist"
-PAGES = ["/", "/login", "/dashboard", "/owner", "/sla", "/legal", "/admin", "/clusters", "/clusters/{x}",
+PAGES = ["/reports", "/", "/login", "/dashboard", "/owner", "/sla", "/legal", "/admin", "/clusters", "/clusters/{x}",
          "/rentals", "/rentals/{x}", "/deals", "/deals/{x}", "/pools", "/pools/{x}"]
 
 
@@ -1418,9 +1418,10 @@ def health_check(gid: str, user=Depends(need_owner)):
     x = _own(gid, user)
     try:
         rep = analyze_one(CLIENT, x["gpu"], second_opinion=False)
-    except (BudgetExceeded, LLMError) as e:
+    except BudgetExceeded as e:
         _model_error(e)
-    rep["model_source"] = "mock" if CLIENT.is_mock else "ember"
+    except LLMError as e:
+        raise HTTPException(503, str(e))
     _append(REAL_REPORTS, {"id": gid, "status": "ok", "report": rep})
     add_gpu(x["gpu"], rep)
     STORE.audit(user["id"], "health_check", gpu=gid, verdict=rep["verdict"], source=rep["model_source"])
@@ -1966,3 +1967,152 @@ def _readiness_loop():
 
 if os.environ.get("GPUPROOF_SCHEDULER", "1") == "1" and READINESS_EVERY > 0:
     threading.Thread(target=_readiness_loop, daemon=True, name="readiness").start()
+
+
+# ---------------- agent push: the collector streams signed batches directly ----------------
+
+class PushIn(BaseModel):
+    batches: list[dict] = Field(min_length=1, max_length=200)
+
+
+@app.post("/api/agents/{aid}/push")
+def agent_push(aid: str, body: PushIn, request: Request):
+    """No login: the agent authenticates by signing. Only batches that continue this enrolled agent's
+    chain are accepted, so nobody can add data for a machine whose key they do not hold."""
+    a = STORE.q("SELECT * FROM agents WHERE agent_id=?", (aid,), one=True)
+    if not a:
+        raise HTTPException(404, "Agent not enrolled.")
+    lines = [json.dumps(b) for b in body.batches]
+    if sum(len(l) for l in lines) > 5_000_000:
+        raise HTTPException(413, "Too much data in one push.")
+    r = verify_chain(lines, a["public_key"], expect_seq=a["last_seq"], expect_prev=a["last_hash"])
+    if not r["ok"]:
+        first = next((b for b in r["batches"] if not b["ok"]), {})
+        STORE.audit(None, "agent_push_rejected", agent=aid, problems=first.get("problems", [])[:3])
+        raise HTTPException(409, {"message": "Rejected: " + "; ".join(first.get("problems", ["invalid"])), "expected_seq": a["last_seq"] + 1})
+    AGENT_DIR.mkdir(parents=True, exist_ok=True)
+    with (AGENT_DIR / f"{aid}.jsonl").open("a") as f:
+        for b in r["accepted"]:
+            f.write(json.dumps(b) + "\n")
+    STORE.q("UPDATE agents SET last_seq=?, last_hash=? WHERE agent_id=?", (r["last_seq"], r["last_hash"], aid))
+    gpus = _rebuild_agent_gpus(STORE.q("SELECT * FROM agents WHERE agent_id=?", (aid,), one=True))
+    STORE.audit(None, "agent_push", agent=aid, accepted=len(r["accepted"]), last_seq=r["last_seq"])
+    return {"accepted": len(r["accepted"]), "last_seq": r["last_seq"],
+            "gpus": [{"id": g["id"], "level": g["verification"]["level"]} for g in gpus]}
+
+
+# ---------------- reports: every GPU's analysis in one place ----------------
+
+def _report_row(gid: str) -> dict:
+    x = GPUS[gid]
+    g, rep = x["gpu"], x["report"]
+    v = g.get("verification") or {}
+    return {"id": gid, "model": g["model"], "owner": g["listing"]["owner"], "region": g["listing"]["region"],
+            "synthetic": g.get("synthetic", True), "source": "demo data" if g.get("synthetic", True) else g.get("source", "agent"),
+            "level": eff_level(g), "verdict": rep["verdict"] if rep else None, "score": rep["score"] if rep else None,
+            "issues": [{"category": i["category"], "severity": i["severity"], "claim": i["claim"]} for i in rep["issues"]] if rep else [],
+            "summary": rep["summary"] if rep else None, "fit_for": rep["fit_for"] if rep else [],
+            "model_source": (rep or {}).get("model_source"), "analyzed_at": (rep or {}).get("analyzed_at"),
+            "second_opinion": ((rep or {}).get("second_opinion") or {}).get("agree"),
+            "evidence_checked": (rep or {}).get("evidence_checked"), "evidence_bad": (rep or {}).get("evidence_bad"),
+            "data_last": v.get("last"), "stale": bool(rep and v.get("last") and (rep.get("analyzed_at") or 0) and
+                                                     _iso_ts(v["last"]) > (rep.get("analyzed_at") or 0)),
+            "cluster": (g.get("cluster") or {}).get("id")}
+
+
+def _iso_ts(s: str) -> float:
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0
+
+
+@app.get("/api/reports")
+def reports(request: Request, scope: str = "all", real: bool = False, verdict: str = "", model: str = "",
+            q: str = "", limit: int = 200, offset: int = 0):
+    u = me(request)
+    ids = [r["id"] for r in ROWS]
+    if scope == "mine":
+        if not u or not u.get("owner_ref"):
+            raise HTTPException(401, "Log in as an owner to see your GPUs.")
+        ids = [i for i in ids if GPUS[i]["gpu"]["listing"]["owner"] == u["owner_ref"]]
+    rows = [_report_row(i) for i in ids]
+    if real:
+        rows = [r for r in rows if not r["synthetic"]]
+    if verdict:
+        want = set(verdict.split(","))
+        rows = [r for r in rows if (r["verdict"] or "none") in want]
+    if model:
+        rows = [r for r in rows if r["model"] == model]
+    if q:
+        ql = q.lower()
+        rows = [r for r in rows if ql in r["id"].lower() or ql in (r["summary"] or "").lower()]
+    rows.sort(key=lambda r: (r["synthetic"], {"failing": 0, "risky": 1, "watch": 2, "healthy": 3, None: 4}[r["verdict"]], r["id"]))
+    from collections import Counter
+    issues = Counter(i["category"] for r in rows for i in r["issues"])
+    summary = {"gpus": len(rows), "real": sum(not r["synthetic"] for r in rows),
+               "by_verdict": dict(Counter(r["verdict"] or "not analyzed" for r in rows)),
+               "by_level": dict(Counter("demo" if r["synthetic"] else f"L{r['level'] or 0}" for r in rows)),
+               "by_ai_model": dict(Counter(r["model_source"] or "unknown" for r in rows if r["verdict"])),
+               "top_issues": issues.most_common(6),
+               "avg_score": round(sum(r["score"] for r in rows if r["score"] is not None) / max(1, sum(r["score"] is not None for r in rows)), 1),
+               "stale": sum(r["stale"] for r in rows), "second_opinion_disagrees": sum(r["second_opinion"] is False for r in rows)}
+    return {"summary": summary, "total": len(rows), "rows": rows[max(0, offset):max(0, offset) + min(limit, 1000)]}
+
+
+@app.get("/api/reports/export")
+def reports_export(request: Request, scope: str = "mine", fmt: str = "csv"):
+    data = reports(request, scope=scope, limit=100000)["rows"]
+    if fmt == "json":
+        return JSONResponse(data, headers={"Content-Disposition": "attachment; filename=gpuproof_reports.json"})
+    import csv, io
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    cols = ["id", "model", "owner", "region", "source", "level", "verdict", "score", "fit_for", "model_source", "analyzed_at", "summary", "issues"]
+    w.writerow(cols)
+    for r in data:
+        w.writerow([r["id"], r["model"], r["owner"], r["region"], r["source"], r["level"], r["verdict"], r["score"],
+                    "|".join(r["fit_for"]), r["model_source"], r["analyzed_at"], r["summary"],
+                    "; ".join(f"{i['category']}:{i['claim']}" for i in r["issues"])])
+    return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=gpuproof_reports.csv"})
+
+
+JOBS: dict[str, dict] = {}
+
+
+@app.post("/api/owner/analyze-all")
+def analyze_all(only_needed: bool = True, user=Depends(need_owner)):
+    """Analyze every real GPU you own that has no report or newer data than its report. Runs in the background."""
+    targets = [r["id"] for r in ROWS if r["owner"] == user["owner_ref"] and not r["synthetic"]]
+    if only_needed:
+        targets = [g for g in targets if not GPUS[g]["report"] or _report_row(g)["stale"]]
+    jid = "job-" + uuid.uuid4().hex[:8]
+    JOBS[jid] = {"id": jid, "owner": user["owner_ref"], "total": len(targets), "done": 0, "failed": 0, "errors": [], "status": "running",
+                 "model": "mock" if CLIENT.is_mock else getattr(CLIENT, "model", "ember")}
+
+    def work():
+        for gid in targets:
+            try:
+                rep = analyze_one(CLIENT, GPUS[gid]["gpu"], second_opinion=True)
+                _append(REAL_REPORTS, {"id": gid, "status": "ok", "report": rep})
+                add_gpu(GPUS[gid]["gpu"], rep)
+                JOBS[jid]["done"] += 1
+            except Exception as e:
+                JOBS[jid]["failed"] += 1
+                JOBS[jid]["errors"].append(f"{gid}: {str(e)[:160]}")
+                if "rate-limited" in str(e):
+                    break
+        JOBS[jid]["status"] = "finished"
+        STORE.audit(user["id"], "analyze_all", job=jid, done=JOBS[jid]["done"], failed=JOBS[jid]["failed"])
+
+    threading.Thread(target=work, daemon=True).start()
+    return JOBS[jid]
+
+
+@app.get("/api/owner/jobs/{jid}")
+def job_status(jid: str, user=Depends(need_owner)):
+    j = JOBS.get(jid)
+    if not j or j["owner"] != user["owner_ref"]:
+        raise HTTPException(404, "No such job.")
+    return j

@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Activity, Boxes, FileSignature, FlaskConical, Handshake, LayoutDashboard, LogIn, LogOut, Scale, Server, ShieldCheck, Store, Timer, Users } from "lucide-react";
+import { Activity, Boxes, FileBarChart, FileSignature, FlaskConical, Handshake, LayoutDashboard, LogIn, LogOut, Scale, Server, ShieldCheck, Store, Timer, Users } from "lucide-react";
 import { api, type Meta, type Spend } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -41,6 +41,7 @@ export function Shell() {
         {item("/", "GPUs", Store)}
         {item("/clusters", "Clusters", Boxes)}
         {item("/pools", "Pools", Users)}
+        {item("/reports", "Reports", FileBarChart)}
         {user && <>
           <div className="nav-section">My activity</div>
           {item("/dashboard", "Dashboard", LayoutDashboard)}

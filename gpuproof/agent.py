@@ -199,6 +199,8 @@ def analyze_one(client, g: dict, second_opinion: bool = True) -> dict:
         raise LLMError(f"unparseable output after retry: {last_err}")
 
     verify_evidence(report, g)
+    report["model_source"] = "mock" if getattr(client, "is_mock", False) else getattr(client, "model", "ember")
+    report["analyzed_at"] = time.time()
     if second_opinion and report["verdict"] != "healthy":
         report["second_opinion"] = get_second_opinion(client, g, report)
     else:

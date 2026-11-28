@@ -211,3 +211,46 @@ def test_attestation_endpoints_and_level4(srv, tmp_path):
     assert not again["level4"]
     server.GPUS[gid]["gpu"]["verification"]["attested_until"] = 1
     assert owner.get(f"/api/listings?min_level=4").json()["rows"] == []
+
+
+def test_agent_push_reports_and_analyze_all(srv):
+    import json, time
+    from gpuproof import agentkit as ak
+    from tests.test_verify import T0, csv_rows
+    server, TC, _ = srv
+    server.STORE.create_user("own7", "owner-pass-777", "owner")
+    owner = login(srv, "own7", "owner-pass-777")
+    priv, pub = ak.new_keypair()
+    aid = owner.post("/api/owner/agents", headers=H, json={"public_key": pub, "label": "rack1", "age_months": 3,
+        "power_on_hours": 900, "sla_id": "STD-24", "buy_usd": 900, "rent_per_hr": 0.3, "region": "tx", "attest": True}).json()["agent_id"]
+    mk = lambda seq, prev, p: ak.make_batch(private_b64=priv, public_b64=pub, seq=seq, prev=prev, source="nvidia-smi-csv",
+                                           payload=p, live=True, created="2026-11-28T12:00:00+00:00", utc_offset=0)
+    b1 = mk(1, ak.ZERO, csv_rows(T0, 20)); b2 = mk(2, ak.entry_hash(b1), csv_rows(T0.replace(minute=10), 20, ecc=lambda i: 2 + i // 10))
+    anon = TC(server.app)   # the agent pushes without any login: the signature is the credential
+    assert anon.post("/api/agents/agt-nope/push", json={"batches": [b1]}, headers=H).status_code == 404
+    r = anon.post(f"/api/agents/{aid}/push", json={"batches": [b2]}, headers=H)          # skipping #1
+    assert r.status_code == 409 and r.json()["detail"]["expected_seq"] == 1
+    other_priv, other_pub = ak.new_keypair()
+    forged = ak.make_batch(private_b64=other_priv, public_b64=other_pub, seq=1, prev=ak.ZERO, source="nvidia-smi-csv",
+                           payload=csv_rows(T0, 20), live=True)
+    assert anon.post(f"/api/agents/{aid}/push", json={"batches": [forged]}, headers=H).status_code == 409
+    r = anon.post(f"/api/agents/{aid}/push", json={"batches": [b1]}, headers=H).json()
+    assert r["accepted"] == 1 and r["last_seq"] == 1
+    r = anon.post(f"/api/agents/{aid}/push", json={"batches": [b2]}, headers=H).json()
+    gid = r["gpus"][0]["id"]
+    assert r["last_seq"] == 2 and r["gpus"][0]["level"] == 2
+    # reports: the real GPU is first, not analyzed yet; analyze-all fills it in
+    rep = owner.get("/api/reports?scope=mine").json()
+    assert rep["rows"][0]["id"] == gid and rep["rows"][0]["verdict"] is None and rep["summary"]["real"] == 1
+    job = owner.post("/api/owner/analyze-all", json={}, headers=H).json()
+    for _ in range(50):
+        j = owner.get(f"/api/owner/jobs/{job['id']}").json()
+        if j["status"] == "finished":
+            break
+        time.sleep(0.1)
+    assert j["done"] == 1 and j["failed"] == 0
+    row = owner.get("/api/reports?scope=mine").json()["rows"][0]
+    assert row["verdict"] and row["model_source"] == "mock" and row["analyzed_at"]
+    csv = owner.get("/api/reports/export?scope=mine&fmt=csv")
+    assert csv.status_code == 200 and gid in csv.text and "attachment" in csv.headers["content-disposition"]
+    assert TC(server.app).get("/api/reports?scope=mine").status_code == 401

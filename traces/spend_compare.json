@@ -2,7 +2,7 @@
   "spent_usd": 0.0,
   "calls": 256,
   "prompt_tokens": 218334,
-  "completion_tokens": 164888,
+  "completion_tokens": 164690,
   "cached_tokens": 65280,
   "by_task": {
     "analyze": {

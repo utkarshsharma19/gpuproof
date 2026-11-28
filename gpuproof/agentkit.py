@@ -288,6 +288,29 @@ def cmd_keygen(a):
     print("Paste the public key into GPUProof > My GPUs > Verified agents. Never share agent_key.json.")
 
 
+def push_pending(url: str, k: dict, out: Path, d: Path) -> None:
+    """Send batches not yet accepted by the server. Server only accepts the next ones in the chain."""
+    import urllib.error
+    import urllib.request
+    lines = out.read_text().splitlines() if out.exists() else []
+    pending = [json.loads(l) for l in lines if l.strip() and json.loads(l)["seq"] > k.get("pushed_seq", 0)]
+    if not pending:
+        return
+    req = urllib.request.Request(url.rstrip("/") + f"/api/agents/{k['agent_id']}/push", method="POST",
+                                 data=json.dumps({"batches": pending}).encode(),
+                                 headers={"Content-Type": "application/json", "X-GPUProof": "1"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            res = json.loads(r.read())
+        k["pushed_seq"] = res["last_seq"]
+        (d / "agent_key.json").write_text(json.dumps(k))
+        print(f"pushed {res['accepted']} batch(es); server has up to #{res['last_seq']}", file=sys.stderr)
+    except urllib.error.HTTPError as e:
+        print(f"push refused ({e.code}): {e.read().decode()[:200]}", file=sys.stderr)
+    except OSError as e:
+        print(f"push failed, will retry next batch: {e}", file=sys.stderr)
+
+
 def cmd_collect(a):
     d = _state_dir(a.dir)
     k = _load_key(d)
@@ -321,6 +344,8 @@ def cmd_collect(a):
         k["seq"], k["last"] = b["seq"], entry_hash(b)
         (d / "agent_key.json").write_text(json.dumps(k))
         print(f"signed batch {b['seq']}", file=sys.stderr)
+        if a.push:
+            push_pending(a.push, k, out, d)
 
 
 def cmd_challenge(a):
@@ -361,6 +386,7 @@ def main(argv=None):
     c.add_argument("--source", choices=["nvidia-smi", "dcgm", "sflow-rt"], default="nvidia-smi")
     c.add_argument("--url", help="DCGM exporter /metrics URL or sFlow-RT /metric/... URL")
     c.add_argument("--out", default="gpuproof_batches.jsonl")
+    c.add_argument("--push", metavar="URL", help="also send each signed batch to this GPUProof server as it is made")
     h = sub.add_parser("challenge"); h.add_argument("challenge"); h.add_argument("--out", default="challenge_result.json")
     t = sub.add_parser("attest", help="hardware attestation inside a confidential VM")
     t.add_argument("challenge"); t.add_argument("--out", default="attestation.json")
