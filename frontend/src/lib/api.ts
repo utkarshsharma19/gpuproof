@@ -24,8 +24,15 @@ export interface Scope {
   inbound_ports: string; protocols: ("tcp" | "udp" | "icmp")[]; require_specific_source: boolean;
   min_prefix: number; renter_may_change_outbound: boolean;
 }
+export interface PricePoint { date: string; median: number; min: number; max: number; providers: number; offers: number }
+export interface PriceSource { text: string; url: string; license: string; note: string }
+export interface MarketRate {
+  slug: string; as_of: string; on_demand: PricePoint; spot: PricePoint | null; change_12w_pct: number | null;
+  series: PricePoint[]; spot_series: PricePoint[]; source: PriceSource;
+}
+export interface ListingCheck { key: string; ok: boolean; label: string; detail: string; needed_for: "list" | "rent" }
 export interface GpuDetail {
-  id: string; model: string; age_months: number; power_on_hours: number;
+  id: string; model: string; age_months: number; power_on_hours: number; market: MarketRate | null; listing_checks: ListingCheck[] | null;
   listing: { buy_usd: number; rent_per_hr: number; owner: string; region: string };
   sla_id: string; sla_text: string; days: Day[]; events: GpuEvent[]; report: Report | null;
   synthetic: boolean; not_measured: string[]; collected: { from: string; to: string; samples: number } | null;
@@ -66,7 +73,7 @@ export interface Sla {
   status: "draft" | "proposed" | "active"; health: { verdict: Verdict; score: number } | null; last_check: SlaCheck | null;
 }
 export interface OwnerGpu extends ListingRow { rentals: number; rental_income: number;
-  current: { rental: string; renter: string; state: string } | null; busy: string | null; cluster: string | null }
+  current: { rental: string; renter: string; state: string } | null; busy: string | null; cluster: string | null; listing_checks: ListingCheck[] | null }
 export interface Earnings {
   months: number; best: string; note: string;
   series: { lend: number[]; sell_now: number[]; lend_then_sell: number[]; idle: number[] };

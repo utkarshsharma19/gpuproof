@@ -40,6 +40,7 @@ from .ingest import IngestError, build_records, formats as ingest_formats, parse
 from .verify import LEVEL_TEXT, consistency_checks, issue_challenge, level as verify_level, verify_chain, verify_challenge
 from .llm import ROOT, Budget, BudgetExceeded, LLMError, make_ai_client, make_client
 from .market import price_series, stats
+from . import prices
 from .rules import (Rule, RulesParseError, Scope, check_renter_rule, effective_policy,
                     explain_conflicts, parse_rules, render_preview)
 from .sla import Terms, check as sla_check, draft_terms, explain as sla_explain, terms_hash
@@ -98,8 +99,19 @@ def _row(g: dict, rep: dict | None, series: dict) -> dict:
             "spark_rent": series["rent"], "spark_buy": series["buy"]}
 
 
+def _anchor_to_market(g: dict) -> dict:
+    """Synthetic listings: scale the asking rent so it sits around today's real market median for that model."""
+    from .synth import MODELS
+    base = MODELS.get(g["model"])
+    mk = prices.market(g["model"], weeks=1) if base else None
+    if not (g.get("synthetic", True) and mk):
+        return g
+    f = mk["on_demand"]["median"] / base[1]
+    return g | {"listing": g["listing"] | {"rent_per_hr": round(g["listing"]["rent_per_hr"] * f, 2), "priced_from_market": mk["as_of"]}}
+
+
 def add_gpu(g: dict, rep: dict | None) -> None:
-    g = {k: x for k, x in g.items() if k != "truth"}  # hidden truth never leaves the server
+    g = _anchor_to_market({k: x for k, x in g.items() if k != "truth"})  # hidden truth never leaves the server
     series = {m: price_series(g, rep["verdict"] if rep else None, m) for m in ("rent", "buy")}
     with LOCK:
         GPUS[g["id"]] = {"gpu": g, "report": rep, "series": series}
@@ -335,11 +347,9 @@ def _public_row(r: dict, mode: str) -> dict:
 @app.get("/api/listings")
 def listings(verdict: str = "", max_risk: str = "", fit_for: str = "", model: str = "",
              mode: str = "rent", sort: str = "health", dir: str = "desc",
-             limit: int = 100, offset: int = 0, real: bool = False, min_level: int = -1):
+             limit: int = 100, offset: int = 0, real: bool = False, min_level: int = -1, scope: str = "verified"):
     mode = "buy" if mode == "buy" else "rent"
-    rows = list(ROWS)
-    if real:
-        rows = [r for r in rows if not r["synthetic"]]
+    rows = _scoped_rows("verified" if real else scope)
     if min_level >= 0:
         rows = [r for r in rows if (eff_level(GPUS[r["id"]]["gpu"]) or 0) >= min_level and not r["synthetic"]]
     if verdict:
@@ -410,13 +420,14 @@ def _scope(gid: str) -> Scope:
 def gpu_detail(gid: str):
     x = _gpu(gid)
     g = x["gpu"]
-    return {"id": gid, "model": g["model"], "age_months": g["age_months"],
+    return {"id": gid, "model": g["model"], "age_months": g["age_months"], "market": prices.market(g["model"]),
             "power_on_hours": g["power_on_hours"], "listing": g["listing"], "sla_id": g["sla_id"],
             "sla_text": g["sla_text"], "days": g["days"], "events": g["events"],
             "report": x["report"], "report_source": "ember-or-mock" if not g.get("synthetic", True) else SOURCE,
             "synthetic": g.get("synthetic", True), "not_measured": g.get("not_measured", []),
             "collected": g.get("collected"), "series": x["series"], "verification": g.get("verification"),
             "protection": None if g.get("synthetic", True) else protection_state(_agent_of_gpu(gid)),
+            "listing_checks": listing_checks(gid),
             "stats": {m: stats(s) for m, s in x["series"].items()},
             "renter_scope": _scope(gid).model_dump()}
 
@@ -599,7 +610,7 @@ def _create_rental(user: dict, gpu_ids: list[str], hours: int, cluster_id: str |
 
 @app.post("/api/gpus/{gid}/rent")
 def rent(gid: str, body: RentIn, user=Depends(need("renter"))):
-    _gpu(gid)
+    _require_listed(gid, "rent")
     return _create_rental(user, [gid], body.hours, None)
 
 
@@ -945,7 +956,7 @@ def make_offer(body: DealIn, user=Depends(need())):
             ids = [g.id for g in gs if g.free and (g.verdict == "healthy" if body.selection == "healthy" else g.verdict in ("healthy", "watch"))]
         kind, seller = "pool", pool["manager_ref"]
     elif body.gpu_id:
-        _gpu(body.gpu_id)
+        _require_listed(body.gpu_id, "list")
         if body.gpu_id in busy:
             raise HTTPException(409, f"Not available: {busy[body.gpu_id]}.")
         ids, kind, seller = [body.gpu_id], "gpu", GPUS[body.gpu_id]["gpu"]["listing"]["owner"]
@@ -1198,7 +1209,8 @@ def owner_gpus(user=Depends(need_owner)):
         out.append(_public_row(r, "rent") | {
             "rentals": len(hist), "rental_income": round(sum(x["total"] / max(1, len(json.loads(x["gpu_ids"]))) for x in hist if x["status"] != "awaiting_sla"), 2),
             "current": {"rental": cur["id"], "renter": cu["username"] if cu else "?", "state": cur["status"]} if cur else None,
-            "busy": busy.get(r["id"]), "cluster": (GPUS[r["id"]]["gpu"].get("cluster") or {}).get("id")})
+            "busy": busy.get(r["id"]), "cluster": (GPUS[r["id"]]["gpu"].get("cluster") or {}).get("id"),
+            "listing_checks": listing_checks(r["id"])})
     return {"owner": user["owner_ref"], "gpus": out}
 
 
@@ -2363,6 +2375,7 @@ def _verify_agent_request(aid: str, body: dict) -> dict:
         raise HTTPException(401, "Request too old or clock is wrong.")
     if not __import__("gpuproof.agentkit", fromlist=["verify_sig"]).verify_sig(body, a["public_key"]):
         raise HTTPException(401, "Bad agent signature.")
+    STORE.q("UPDATE agents SET last_seen=? WHERE agent_id=?", (time.time(), aid))
     STORE.q("DELETE FROM agent_nonces WHERE time < ?", (time.time() - 600,))
     if STORE.execute("INSERT OR IGNORE INTO agent_nonces(nonce,time) VALUES(?,?)", (body["nonce"], time.time())) != 1:
         raise HTTPException(401, "Replayed request.")
@@ -2377,6 +2390,7 @@ def _renter_user(rid: str) -> str:
 def agent_assignments(aid: str, body: AgentSigned):
     """What this machine must do now: set up access for live rentals of its GPUs, remove it for ended ones."""
     a = _verify_agent_request(aid, body.model_dump())
+    STORE.q("UPDATE agents SET last_serve=? WHERE agent_id=?", (time.time(), aid))
     mine = set(json.loads(a["gpu_ids"]))
     out = []
     for r in STORE.q("SELECT * FROM rentals WHERE status IN ('active','ended') AND (ended IS NULL OR ended > ?)",
@@ -2677,3 +2691,79 @@ def advisor_apply(sid: str, body: AdvisorApply, user=Depends(need_owner)):
     STORE.append_doc("advisor_applied", sid, rec)
     STORE.audit(user["id"], "advisor_apply", session=sid, proposal=prop["id"], type=act.type, result=result)
     return rec
+
+
+@app.get("/api/market/prices")
+def market_prices(scope: str = "verified"):
+    """Real advertised cloud rental rates for the GPU models listed here (GetDeploying, CC BY 4.0)."""
+    scoped = _scoped_rows(scope)
+    models = sorted({r["model"] for r in scoped})
+    out = []
+    for m in models:
+        x = prices.market(m, weeks=12)
+        if x:
+            listed = [r["rent"]["last"] for r in scoped if r["model"] == m]
+            out.append({"model": m, "slug": x["slug"], "as_of": x["as_of"], "median": x["on_demand"]["median"],
+                        "min": x["on_demand"]["min"], "max": x["on_demand"]["max"], "providers": x["on_demand"]["providers"],
+                        "spot": x["spot"]["median"] if x["spot"] else None, "change_12w_pct": x["change_12w_pct"],
+                        "series": [p["median"] for p in x["series"]],
+                        "listed_median": round(sorted(listed)[len(listed) // 2], 3) if listed else None, "listings": len(listed)})
+    return {"rows": out, "source": prices.ATTRIBUTION}
+
+
+# ---------------- what a real GPU needs before it is listed ----------------
+
+AGENT_FRESH_S = 7 * 86400      # telemetry must have arrived within a week
+SERVE_FRESH_S = 15 * 60        # the access agent must have checked in within 15 minutes to take rentals
+
+
+def listing_checks(gid: str) -> list[dict] | None:
+    """Real GPUs are listed only after the owner has done the setup. None for synthetic demo GPUs."""
+    x = GPUS[gid]; g = x["gpu"]; rep = x["report"]
+    if g.get("synthetic", True):
+        return None
+    a = _agent_of_gpu(gid)
+    lvl = eff_level(g) or 0
+    now = time.time()
+    seen = (a or {}).get("last_seen") or 0
+    batches = (g.get("verification") or {}).get("batches", 0)
+    serve = (a or {}).get("last_serve") or 0
+    rate = g["listing"].get("rent_per_hr") or 0
+    def c(key, ok, label, detail, needed="list"):
+        return {"key": key, "ok": bool(ok), "label": label, "detail": detail, "needed_for": needed}
+    return [
+        c("agent", a is not None, "GPUProof agent installed", "The machine was enrolled with its own signing key." if a else "Enroll the machine under My GPUs > Verified agents."),
+        c("signed", lvl >= 1, "Signed live telemetry (L1)", f"{batches} signed batches received." if lvl >= 1 else "Run the agent's collect command with --push."),
+        c("consistent", lvl >= 2, "Consistency checks pass (L2)", "Signals, timing and chain checks passed." if lvl >= 2 else "Collect at least 3 batches; every check must pass."),
+        c("fresh", a is not None and (now - seen < AGENT_FRESH_S or batches > 0 and lvl >= 2 and not seen),
+          "Agent reported recently", f"Last report {int((now - seen) / 3600)} h ago." if seen else "No signed check-in recorded yet (older enrollment)."),
+        c("report", rep is not None and rep["verdict"] != "failing", "Health report, not failing",
+          f"AI verdict: {rep['verdict']} ({rep['score']}%)." if rep else "Run the health check (Reports > Analyze my GPUs)."),
+        c("terms", g.get("sla_id") and rate > 0, "Price and SLA set", f"{rate:.2f} $/hr under {g.get('sla_id')}." if rate > 0 else "Set a price and an SLA."),
+        c("access", now - serve < SERVE_FRESH_S, "Access agent online (for rentals)",
+          "The serve command checked in within 15 minutes, so renters get real SSH access." if now - serve < SERVE_FRESH_S
+          else "Run: sudo python gpuproof_agent.py serve ... on the machine. Without it the GPU can be bought but not rented.", "rent"),
+    ]
+
+
+def is_listed(gid: str, for_what: str = "list") -> bool:
+    checks = listing_checks(gid)
+    return checks is None or all(c["ok"] for c in checks if c["needed_for"] == "list" or c["needed_for"] == for_what)
+
+
+def _require_listed(gid: str, for_what: str) -> None:
+    _gpu(gid)
+    checks = listing_checks(gid)
+    if checks is None:
+        return
+    bad = [c for c in checks if not c["ok"] and c["needed_for"] in ("list", for_what)]
+    if bad:
+        raise HTTPException(409, f"This GPU is not ready to {for_what}: {bad[0]['label'].lower()} is missing. {bad[0]['detail']}")
+
+
+def _scoped_rows(scope: str) -> list[dict]:
+    if scope == "demo":
+        return [r for r in ROWS if r["synthetic"]]
+    if scope == "all":
+        return [r for r in ROWS if r["synthetic"] or is_listed(r["id"])]
+    return [r for r in ROWS if not r["synthetic"] and is_listed(r["id"])]

@@ -157,10 +157,19 @@ def test_owner_must_use_signed_agent(srv):
     assert v["ok"], v
     g = owner.get(f"/api/gpus/{gid}").json()
     assert g["verification"]["level"] == 3 and g["synthetic"] is False
-    rows = owner.get("/api/listings?min_level=3").json()["rows"]
-    assert [x["id"] for x in rows] == [gid]
+    # not listed until the owner has a health report
+    assert owner.get("/api/listings?min_level=3").json()["rows"] == []
+    chk = {c["key"]: c["ok"] for c in owner.get(f"/api/gpus/{gid}").json()["listing_checks"]}
+    assert chk["signed"] and chk["consistent"] and not chk["report"] and not chk["access"]
     # health check + earnings on the verified GPU
     assert owner.post(f"/api/owner/gpus/{gid}/check", headers=H).status_code == 200
+    rows = owner.get("/api/listings?min_level=3").json()["rows"]
+    assert [x["id"] for x in rows] == [gid]
+    # listed for sale, but renting needs the access agent online
+    server.STORE.create_user("rent9", "renter-pass-999", "renter")
+    r9 = login(srv, "rent9", "renter-pass-999")
+    no = r9.post(f"/api/gpus/{gid}/rent", json={"hours": 1}, headers=H)
+    assert no.status_code == 409 and "access agent" in no.json()["detail"]
     e = owner.get(f"/api/owner/earnings?gid={gid}").json()
     assert e["inputs"]["power_source"].startswith("real")
     # another owner cannot touch this agent
@@ -188,6 +197,7 @@ def test_attestation_endpoints_and_level4(srv, tmp_path):
                       payload=csv_rows(T0, 30), live=True, created="2026-11-28T12:00:00+00:00", utc_offset=0)
     up = owner.post(f"/api/owner/agents/{aid}/batches", json={"text": json.dumps(b)}, headers=H).json()
     gid = up["gpus"][0]["id"]
+    assert owner.post(f"/api/owner/gpus/{gid}/check", headers=H).status_code == 200
     assert up["gpus"][0]["level"] == 2
     amd, nv = FakeAmd(tmp_path), FakeNvidia()
     server.ATTEST_DEPS = core.Deps(jwks=nv.jwks(), nras=nv, snp_roots=amd.roots)
@@ -202,7 +212,7 @@ def test_attestation_endpoints_and_level4(srv, tmp_path):
     res = owner.post(f"/api/owner/agents/{aid}/attest", json={"bundle": bundle}, headers=H).json()
     assert res["level4"], [c for c in res["checks"] if c["status"] == "fail"]
     assert owner.get(f"/api/gpus/{gid}").json()["verification"]["level"] == 4
-    assert [r["id"] for r in owner.get("/api/listings?min_level=4").json()["rows"]] == [gid]
+    assert [r["id"] for r in owner.get("/api/listings?scope=all&min_level=4").json()["rows"]] == [gid]
     # anyone can verify the signed result offline
     pk = TC(server.app).get("/api/attestation/public-key").json()["public_key"]
     assert core.verify_result(TC(server.app).get(f"/api/attestations/{res['id']}").json(), pk)
@@ -210,7 +220,7 @@ def test_attestation_endpoints_and_level4(srv, tmp_path):
     again = owner.post(f"/api/owner/agents/{aid}/attest", json={"bundle": bundle}, headers=H).json()
     assert not again["level4"]
     server.GPUS[gid]["gpu"]["verification"]["attested_until"] = 1
-    assert owner.get(f"/api/listings?min_level=4").json()["rows"] == []
+    assert owner.get(f"/api/listings?scope=all&min_level=4").json()["rows"] == []
 
 
 def test_agent_push_reports_and_analyze_all(srv):
@@ -267,9 +277,20 @@ def test_agent_serve_assignments_signed(srv):
     priv, pub = ak.new_keypair()
     aid = owner.post("/api/owner/agents", headers=H, json={"public_key": pub, "label": "node1", "age_months": 3, "power_on_hours": 900,
         "sla_id": "STD-24", "buy_usd": 900, "rent_per_hr": 0.3, "region": "tx", "attest": True}).json()["agent_id"]
-    b1 = ak.make_batch(private_b64=priv, public_b64=pub, seq=1, prev=ak.ZERO, source="nvidia-smi-csv", payload=csv_rows(T0, 20),
-                       live=True, created="2026-11-28T12:00:00+00:00", utc_offset=0)
-    gid = TC(server.app).post(f"/api/agents/{aid}/push", json={"batches": [b1]}, headers=H).json()["gpus"][0]["id"]
+    from datetime import timedelta
+    batches, prev = [], ak.ZERO
+    for i in range(2):
+        b = ak.make_batch(private_b64=priv, public_b64=pub, seq=i + 1, prev=prev, source="nvidia-smi-csv",
+                          payload=csv_rows(T0 + timedelta(minutes=10 * i), 20, ecc=lambda k, i=i: 2 * i + k // 10), live=True, created="2026-11-28T12:00:00+00:00", utc_offset=0)
+        batches.append(b); prev = ak.entry_hash(b)
+    up = owner.post(f"/api/owner/agents/{aid}/batches", json={"text": "\n".join(json.dumps(b) for b in batches)}, headers=H).json()
+    gid = up["gpus"][0]["id"]
+    assert up["gpus"][0]["level"] == 2, up
+    assert owner.post(f"/api/owner/gpus/{gid}/check", headers=H).status_code == 200
+    signed0 = ak.sign({"agent_id": aid, "ts": int(time.time()), "nonce": __import__("os").urandom(12).hex()}, priv)
+    TC(server.app).post(f"/api/agents/{aid}/assignments", json=signed0, headers=H)     # access agent comes online
+    assert all(c["ok"] for c in renter.get(f"/api/gpus/{gid}").json()["listing_checks"]), renter.get(f"/api/gpus/{gid}").json()["listing_checks"]
+    assert gid in [r["id"] for r in renter.get("/api/listings").json()["rows"]]
     rid = renter.post(f"/api/gpus/{gid}/rent", json={"hours": 2}, headers=H).json()["id"]
     sla = renter.get(f"/api/slas?").json()[0]
     for c in (renter, owner):

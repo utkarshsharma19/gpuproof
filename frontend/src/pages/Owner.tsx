@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Activity, BadgeCheck, Boxes, CircleDollarSign, Cpu, FileUp, HeartPulse, History, KeyRound, Lock, Network, Server, Shield, ShieldCheck, Upload, Users, Zap } from "lucide-react";
-import { api, fmtMoney, fmtTime, type Agent, type AttestResult, type ClusterSummary, type LedgerEntry, type PlanUnit, type Earnings, type GpuDetail, type OwnerGpu, type RenterRow, type Rule, type Scope } from "../lib/api";
+import { api, fmtMoney, fmtTime, type Agent, type ListingCheck, type AttestResult, type ClusterSummary, type LedgerEntry, type PlanUnit, type Earnings, type GpuDetail, type OwnerGpu, type RenterRow, type Rule, type Scope } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useAction, useApi } from "../lib/hooks";
 import { Page } from "../components/Layout";
@@ -54,7 +54,9 @@ export default function Owner() {
                       <div className="small" style={{ color: g.current ? "var(--accent)" : "var(--text-3)" }}>
                         {g.current ? <>In use by <b>{g.current.renter}</b>{g.current.state === "awaiting_sla" ? " (SLA pending)" : ""}</> : g.busy ? g.busy : "Idle"}</div>
                     </div>
-                    <div className="stack" style={{ gap: 4, alignItems: "flex-end" }}><VerdictBadge v={g.verdict} /><LevelBadge level={g.level} synthetic={g.synthetic} /></div>
+                    <div className="stack" style={{ gap: 4, alignItems: "flex-end" }}><VerdictBadge v={g.verdict} /><LevelBadge level={g.level} synthetic={g.synthetic} />
+                      {g.listing_checks && (g.listing_checks.every(c => c.ok || c.needed_for === "rent")
+                        ? <span className="badge good">listed</span> : <span className="badge warn">not listed</span>)}</div>
                   </div>
                 ))}
               </div>}
@@ -103,6 +105,7 @@ function GpuPanel({ id, tab, setTab, onChange }: { id: string; tab: Tab; setTab:
         <div><h2>{g?.model ?? "…"}</h2><div className="faint small mono">{id} · {g?.synthetic === false ? "real telemetry" : "synthetic"}</div></div>
         {g?.report && <div className="right"><Battery score={g.report.score} /></div>}
       </div>
+      {g?.listing_checks && <ListingStatus checks={g.listing_checks} />}
       <div className="tabs">{tabs.map(([k, label, Icon]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}><Icon size={15} />{label}</button>)}</div>
       <div className="card-b">
         {!g ? <Skeleton rows={6} /> : tab === "health" ? <HealthTab g={g} onChecked={() => { reload(); onChange(); }} />
@@ -441,6 +444,28 @@ export function ProtectionPanel({ p }: { p: Agent["protection"] }) {
       </Callout>
       {p.guide && <ol className="small" style={{ margin: "0 0 0 18px", padding: 0 }}>{p.guide.map((g, i) => <li key={i} style={{ marginBottom: 4 }}>{g}</li>)}</ol>}
       {p.guide && <div className="small faint">Setup script: <code className="mono">sudo bash scripts/protect.sh</code> (dry run, changes nothing) then <code className="mono">--apply</code>. Not yet tested on real confidential hardware; read each step.</div>}
+    </div>
+  );
+}
+
+
+export function ListingStatus({ checks }: { checks: ListingCheck[] }) {
+  const list = checks.filter(c => c.needed_for === "list");
+  const listed = list.every(c => c.ok);
+  const rentable = listed && checks.every(c => c.ok);
+  const done = checks.filter(c => c.ok).length;
+  return (
+    <div className="card-b" style={{ borderBottom: "1px solid var(--border)" }}>
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 10 }}>
+        <b>{rentable ? "Listed for rent and sale" : listed ? "Listed for sale; not yet rentable" : "Not listed yet"}</b>
+        <span className="small muted">{done} of {checks.length} steps done</span>
+      </div>
+      <div className="small muted" style={{ marginBottom: 10 }}>Only GPUs set up through GPUProof appear in the market. Finish each step below.</div>
+      <ol className="steps-list">{checks.map(c => (
+        <li key={c.key} className={c.ok ? "ok" : "todo"}>
+          <span className="dot">{c.ok ? "✓" : ""}</span>
+          <div><div><b>{c.label}</b>{c.needed_for === "rent" && <span className="faint"> · needed to rent</span>}</div><div className="small muted">{c.detail}</div></div>
+        </li>))}</ol>
     </div>
   );
 }

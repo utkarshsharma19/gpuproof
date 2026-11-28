@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Flag, ShoppingCart, Timer, X } from "lucide-react";
-import { api, fmtMoney, fmtPct, type Deal, type GpuDetail, type ListingRow, type Meta, type RentalFull } from "../lib/api";
+import { api, fmtMoney, fmtPct, type PriceSource, type Deal, type GpuDetail, type ListingRow, type Meta, type RentalFull } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useAction, useApi } from "../lib/hooks";
 import { Page } from "../components/Layout";
@@ -19,7 +19,7 @@ const COLS: [string | null, string, string][] = [
 export default function Market() {
   const [mode, setMode] = useState<Mode>("rent");
   const [sort, setSort] = useState({ key: "health", dir: "desc" });
-  const [filters, setFilters] = useState({ verdict: "", fit_for: "", model: "", real: false });
+  const [filters, setFilters] = useState({ verdict: "", fit_for: "", model: "", scope: "verified" as "verified" | "demo" });
   const [rows, setRows] = useState<ListingRow[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -31,7 +31,7 @@ export default function Market() {
   const load = async (offset = 0) => {
     setLoading(true);
     const q = new URLSearchParams({ mode, sort: sort.key, dir: sort.dir, limit: "100", offset: String(offset),
-      verdict: filters.verdict, fit_for: filters.fit_for, model: filters.model, real: String(filters.real) });
+      verdict: filters.verdict, fit_for: filters.fit_for, model: filters.model, scope: filters.scope });
     const j = await api<{ rows: ListingRow[]; total: number }>(`/api/listings?${q}`);
     setRows(r => (offset ? r.concat(j.rows) : j.rows)); setTotal(j.total); setLoading(false);
   };
@@ -46,6 +46,7 @@ export default function Market() {
   return (
     <Page title="GPU market" sub="Every listing has an AI health report. Every number in it is checked against the raw telemetry."
       actions={<div className="seg">{(["rent", "buy"] as Mode[]).map(m => <button key={m} className={mode === m ? "on" : ""} onClick={() => setMode(m)}>{m === "rent" ? "Rent $/hr" : "Buy $"}</button>)}</div>}>
+      <MarketRates scope={filters.scope} onPick={m => f("model", m)} />
       <div className="card">
         <div className="card-h" style={{ flexWrap: "wrap" }}>
           <select className="input" style={{ width: 180 }} value={filters.verdict} onChange={e => f("verdict", e.target.value)} aria-label="Health">
@@ -59,7 +60,10 @@ export default function Market() {
           <select className="input" style={{ width: 200 }} value={filters.model} onChange={e => f("model", e.target.value)} aria-label="Model">
             <option value="">All models</option>{meta.data?.models.map(m => <option key={m}>{m}</option>)}
           </select>
-          <label className="check"><input type="checkbox" checked={filters.real} onChange={e => f("real", e.target.checked)} />Real telemetry only</label>
+          <div className="seg" role="tablist" aria-label="Which listings">
+            <button className={filters.scope === "verified" ? "on" : ""} onClick={() => f("scope", "verified")}>Verified GPUs</button>
+            <button className={filters.scope === "demo" ? "on" : ""} onClick={() => f("scope", "demo")}>Demo listings (synthetic)</button>
+          </div>
           <span className="right faint small">{rows.length} of {total.toLocaleString()} GPUs</span>
         </div>
         <div className="table-wrap" style={{ maxHeight: "calc(100vh - 250px)" }}>
@@ -88,7 +92,9 @@ export default function Market() {
             </tbody>
           </table>
           {loading && rows.length === 0 && <div className="card-b"><Skeleton rows={6} /></div>}
-          {!loading && rows.length === 0 && <Empty title="No GPUs match these filters" />}
+          {!loading && rows.length === 0 && (filters.scope === "verified"
+            ? <Empty title="No verified GPUs match">Only GPUs set up through GPUProof are listed: agent installed, signed telemetry that passes every check, a health report, and a price and SLA. <Link to="/owner?view=agents">List your GPU</Link> or look at the <button className="linkbtn" onClick={() => f("scope", "demo")}>demo listings</button>.</Empty>
+            : <Empty title="No GPUs match these filters" />)}
         </div>
         {rows.length < total && <div className="card-b" style={{ textAlign: "center" }}><button className="btn" onClick={() => load(rows.length)}>Show more</button></div>}
       </div>
@@ -172,6 +178,7 @@ function GpuDrawer({ id, mode, onClose }: { id: string; mode: Mode; onClose: () 
               </div>
               <div className="callout">{g.sla_text}</div>
             </div>
+            {g.market && <div className="drawer-s"><RealRate g={g} ask={g.listing.rent_per_hr} /></div>}
             <div className="drawer-s">
               <div className="section-title">Simulated price · 30 days</div>
               <LineChart series={[{ name: "Price", values: g.series[mode] }]} fmt={v => fmtMoney(v, isRent)} height={200}
@@ -190,4 +197,58 @@ function GpuDrawer({ id, mode, onClose }: { id: string; mode: Mode; onClose: () 
       </aside>
     </>
   );
+}
+
+
+export function Credit({ src }: { src: PriceSource }) {
+  return <div className="small faint">Source: <a href={src.url} target="_blank" rel="noopener noreferrer">{src.text.split(",")[0]}</a>, GPU rental price history,{" "}
+    <a href={src.license} target="_blank" rel="noopener noreferrer">CC BY 4.0</a>. {src.note}</div>;
+}
+
+interface RateRow { model: string; as_of: string; median: number; min: number; max: number; providers: number; spot: number | null;
+  change_12w_pct: number | null; series: number[]; listed_median: number | null; listings: number }
+
+function MarketRates({ scope, onPick }: { scope: string; onPick: (m: string) => void }) {
+  const { data } = useApi<{ rows: RateRow[]; source: PriceSource }>(`/api/market/prices?scope=${scope}`);
+  if (!data || !data.rows.length) return null;
+  return (
+    <div className="card">
+      <div className="card-h"><b>Real cloud rental rates</b><span className="badge good">real data</span>
+        <span className="small muted" style={{ marginLeft: "auto" }}>Week of {data.rows[0].as_of} · on-demand median per GPU-hour</span></div>
+      <div className="rates">
+        {data.rows.map(r => {
+          const diff = r.listed_median ? (r.listed_median / r.median - 1) * 100 : null;
+          return (
+            <button key={r.model} className="rate" onClick={() => onPick(r.model)} title={`Show ${r.model} listings`}>
+              <div className="small muted">{r.model}</div>
+              <div className="row" style={{ alignItems: "baseline", gap: 8 }}>
+                <span className="num" style={{ fontSize: 18, fontWeight: 650 }}>{fmtMoney(r.median, true)}</span>
+                {r.change_12w_pct !== null && <span className={`num small ${r.change_12w_pct >= 0 ? "up" : "down"}`}>{fmtPct(r.change_12w_pct)} 12w</span>}
+              </div>
+              <Sparkline values={r.series} w={120} h={22} />
+              <div className="small faint">{r.providers} providers{r.spot ? ` · spot ${fmtMoney(r.spot, true)}` : ""}</div>
+              {diff !== null && <div className="small">Here: {fmtMoney(r.listed_median!, true)} <span className={diff <= 0 ? "down" : "up"}>({diff > 0 ? "+" : ""}{diff.toFixed(0)}%)</span></div>}
+            </button>);
+        })}
+      </div>
+      <div className="card-b" style={{ paddingTop: 0 }}><Credit src={data.source} /></div>
+    </div>
+  );
+}
+
+function RealRate({ g, ask }: { g: GpuDetail; ask: number }) {
+  const m = g.market!;
+  const diff = (ask / m.on_demand.median - 1) * 100;
+  return (<>
+    <div className="section-title">Real market rate · {m.slug.replace("nvidia-", "").toUpperCase()} <span className="badge good">real data</span></div>
+    <div className="small" style={{ marginBottom: 10 }}>
+      This listing asks <b className="num">{fmtMoney(ask, true)}/hr</b>, which is <b className={diff <= 0 ? "down" : "up"}>{Math.abs(diff).toFixed(0)}% {diff <= 0 ? "below" : "above"}</b> the
+      cloud on-demand median of <b className="num">{fmtMoney(m.on_demand.median, true)}</b> ({m.on_demand.providers} providers, week of {m.as_of}).
+      {m.spot && <> Spot median: <span className="num">{fmtMoney(m.spot.median, true)}</span>.</>}
+    </div>
+    <LineChart series={[{ name: "On-demand median", values: m.series.map(p => p.median) }, ...(m.spot_series.length === m.series.length ? [{ name: "Spot median", values: m.spot_series.map(p => p.median) }] : [])]}
+      fmt={v => fmtMoney(v, true)} height={180} xLabel={i => m.series[i]?.date ?? ""} ariaLabel="Real weekly cloud rental price"
+      refLines={[{ value: ask, label: "This listing" }]} />
+    <div style={{ marginTop: 8 }}><Credit src={m.source} /></div>
+  </>);
 }

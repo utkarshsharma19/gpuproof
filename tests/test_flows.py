@@ -142,7 +142,7 @@ def test_cluster_sale_full_flow_and_ownership(app):
 def test_delivery_mismatch_goes_to_dispute_and_refund(app):
     server, login, clusters = app
     alice, root = login("alice", "alice-pass-123"), login("root", "admin-pass-12")
-    gid = next(g["id"] for g in alice.get("/api/listings?verdict=healthy&limit=50").json()["rows"]
+    gid = next(g["id"] for g in alice.get("/api/listings?scope=demo&verdict=healthy&limit=50").json()["rows"]
                if g["owner"] != "owner-u0" and g["id"].startswith("gpu-"))
     owner_ref = server.GPUS[gid]["gpu"]["listing"]["owner"]
     server.STORE.create_user("seller2", "seller2-pass1", "owner", owner_ref)
