@@ -201,7 +201,10 @@ function report(rep, d) {
   const issues = rep.issues.length ? rep.issues.map(i => `<div class="issue">
       <div class="t">${esc(i.category.replace("_", " "))} <span class="sev">${esc(i.severity)}</span></div>
       <div>${esc(i.claim)}</div>
-      <div class="ev">${i.evidence.map(e => `<span title="Checked against the raw data">✓ ${esc(e.ref)} = ${esc(e.value)}</span>`).join("")}</div></div>`).join("")
+      <div class="ev">${i.evidence.map(e => {
+        const ev = d.events.find(x => x.id === e.ref);
+        const txt = ev ? `${ev.id}, day ${ev.day}: ${ev.msg}` : `${e.ref} = ${e.value}`;
+        return `<span title="Checked against the raw data">✓ ${esc(txt)}</span>`; }).join("")}</div></div>`).join("")
     : `<p class="note">No problems found in the last 7 days.</p>`;
   const sla = rep.sla || {};
   return `<div class="sec">
