@@ -9,7 +9,7 @@ import pytest
 def srv(tmp_path_factory):
     d = tmp_path_factory.mktemp("data")
     os.environ["GPUPROOF_DATA_DIR"] = str(d)
-    os.environ["GPUPROOF_DB"] = str(d / "app.db")
+    os.environ["GPUPROOF_DB"] = os.environ.get("GPUPROOF_TEST_PG") or str(d / "app.db")
     os.environ["GPUPROOF_TRACE_DIR"] = str(d / "traces")
     from gpuproof import cli, llm, synth
     llm.TRACE_DIR = d / "traces"

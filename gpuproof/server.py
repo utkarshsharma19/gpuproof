@@ -52,7 +52,16 @@ COOKIE = "gp_session"
 app = FastAPI(title="GPUProof", docs_url=None, redoc_url=None, openapi_url=None)
 BUDGET = Budget()
 CLIENT = make_ai_client(BUDGET)
-STORE = Store(Path(os.environ.get("GPUPROOF_DB", DATA / "app.db")))
+def _db_target():
+    """GPUPROOF_DB wins (tests); hosted (Render) or GPUPROOF_USE_PG=1 uses DATABASE_URL; else local SQLite."""
+    if os.environ.get("GPUPROOF_DB"):
+        return os.environ["GPUPROOF_DB"]
+    if os.environ.get("DATABASE_URL") and (os.environ.get("RENDER") or os.environ.get("GPUPROOF_USE_PG") == "1"):
+        return os.environ["DATABASE_URL"]
+    return DATA / "app.db"
+
+
+STORE = Store(_db_target())
 attest.init(STORE)
 ATTEST_DEPS = attest.Deps(jwks=attest_nvidia.Jwks(), snp_cache=DATA / "attest_cache")
 
@@ -102,17 +111,37 @@ def _load():
     for g in (load_fleet(FLEET) if FLEET.exists() else []):
         v = verdicts.get(g["id"])
         add_gpu(g, v["report"] if v and v.get("status") == "ok" else None)
-    reps = load_verdicts(REAL_REPORTS)
-    for g in (load_fleet(REAL_GPUS) if REAL_GPUS.exists() else []):
+    _import_files_once()
+    reps = {d["id"]: d for d in STORE.docs("report")}            # last report per GPU wins
+    real = {g["id"]: g for g in STORE.docs("real_gpu")}          # last record per GPU wins
+    for g in real.values():
         v = reps.get(g["id"])
         add_gpu(g, v["report"] if v else None)
     return source
 
 
+def _import_files_once():
+    """Move records that older versions kept in files into the database (Render's disk is not kept)."""
+    if STORE.kv_get("files_imported"):
+        return
+    for kind, path in (("real_gpu", REAL_GPUS), ("report", REAL_REPORTS)):
+        for row in (load_fleet(path) if path.exists() else []):
+            STORE.append_doc(kind, row["id"], row)
+    adir = DATA / "agent_batches"
+    for f in sorted(adir.glob("*.jsonl")) if adir.exists() else []:
+        for line in f.read_text().splitlines():
+            if line.strip():
+                STORE.append_doc("batch", f.stem, json.loads(line))
+    for c in (load_fleet(DATA / "clusters.jsonl") if (DATA / "clusters.jsonl").exists() else []):
+        if c["id"].startswith("cu-"):
+            STORE.append_doc("cluster", c["id"], c)
+    STORE.kv_set("files_imported", str(time.time()))
+
+
 SOURCE = _load()
 CLUSTERS: dict[str, dict] = {}
 CLUSTERS_FILE = DATA / "clusters.jsonl"
-for _c in (load_fleet(CLUSTERS_FILE) if CLUSTERS_FILE.exists() else []):
+for _c in (load_fleet(CLUSTERS_FILE) if CLUSTERS_FILE.exists() else []) + STORE.docs("cluster"):
     _c.pop("truth", None)
     CLUSTERS[_c["id"]] = _c
 
@@ -522,7 +551,7 @@ def create_cluster(body: ClusterIn, user=Depends(need_owner)):
                     "measured_busbw_gbps": body.measured_busbw_gbps, "test": "stated by owner, not measured"},
          "listing": {"for_rent": body.for_rent, "for_sale": body.for_sale}}
     CLUSTERS[cid] = c
-    _append(CLUSTERS_FILE, c)
+    STORE.append_doc("cluster", cid, c)
     STORE.audit(user["id"], "cluster_create", cluster=cid, gpus=len(ids))
     return cluster_detail(cid)
 
@@ -1265,8 +1294,7 @@ def list_agents(user=Depends(need_owner)):
 
 def _rebuild_agent_gpus(a: dict) -> list[dict]:
     """Rebuild this agent's GPU records from every accepted batch, with verification attached."""
-    f = AGENT_DIR / f"{a['agent_id']}.jsonl"
-    batches = [json.loads(l) for l in f.read_text().splitlines() if l.strip()] if f.exists() else []
+    batches = STORE.docs("batch", a["agent_id"])
     results = []
     for b in batches:
         try:
@@ -1290,7 +1318,7 @@ def _rebuild_agent_gpus(a: dict) -> list[dict]:
                              "text": LEVEL_TEXT[4 if att and lvl >= 2 else lvl], "agent_id": a["agent_id"],
                              "batches": len(batches), "chain_ok": True, "checks": checks,
                              "challenge": challenge, "first": batches[0]["created"], "last": batches[-1]["created"]}
-        _append(REAL_GPUS, g)
+        STORE.append_doc("real_gpu", g["id"], g)
         old = GPUS.get(g["id"])
         same_data = old and old["gpu"].get("days") == g["days"]
         add_gpu(g, old["report"] if same_data else None)  # new data -> old report no longer applies
@@ -1316,10 +1344,8 @@ def upload_batches(aid: str, body: BatchFileIn, user=Depends(need_owner)):
         STORE.audit(user["id"], "agent_batches_rejected", agent=aid,
                     problems=[p for b in r["batches"] for p in b.get("problems", [])][:5])
         return {**report, "accepted": 0, "gpus": []}
-    AGENT_DIR.mkdir(parents=True, exist_ok=True)
-    with (AGENT_DIR / f"{aid}.jsonl").open("a") as f:
-        for b in r["accepted"]:
-            f.write(json.dumps(b) + "\n")
+    for b in r["accepted"]:
+        STORE.append_doc("batch", aid, b)
     STORE.q("UPDATE agents SET last_seq=?, last_hash=? WHERE agent_id=?", (r["last_seq"], r["last_hash"], aid))
     gpus = _rebuild_agent_gpus(_agent(aid, user))
     STORE.audit(user["id"], "agent_batches", agent=aid, accepted=len(r["accepted"]), gpus=[g["id"] for g in gpus])
@@ -1422,7 +1448,7 @@ def health_check(gid: str, user=Depends(need_owner)):
         _model_error(e)
     except LLMError as e:
         raise HTTPException(503, str(e))
-    _append(REAL_REPORTS, {"id": gid, "status": "ok", "report": rep})
+    STORE.append_doc("report", gid, {"id": gid, "status": "ok", "report": rep})
     add_gpu(x["gpu"], rep)
     STORE.audit(user["id"], "health_check", gpu=gid, verdict=rep["verdict"], source=rep["model_source"])
     return rep
@@ -1990,10 +2016,8 @@ def agent_push(aid: str, body: PushIn, request: Request):
         first = next((b for b in r["batches"] if not b["ok"]), {})
         STORE.audit(None, "agent_push_rejected", agent=aid, problems=first.get("problems", [])[:3])
         raise HTTPException(409, {"message": "Rejected: " + "; ".join(first.get("problems", ["invalid"])), "expected_seq": a["last_seq"] + 1})
-    AGENT_DIR.mkdir(parents=True, exist_ok=True)
-    with (AGENT_DIR / f"{aid}.jsonl").open("a") as f:
-        for b in r["accepted"]:
-            f.write(json.dumps(b) + "\n")
+    for b in r["accepted"]:
+        STORE.append_doc("batch", aid, b)
     STORE.q("UPDATE agents SET last_seq=?, last_hash=? WHERE agent_id=?", (r["last_seq"], r["last_hash"], aid))
     gpus = _rebuild_agent_gpus(STORE.q("SELECT * FROM agents WHERE agent_id=?", (aid,), one=True))
     STORE.audit(None, "agent_push", agent=aid, accepted=len(r["accepted"]), last_seq=r["last_seq"])
@@ -2095,7 +2119,7 @@ def analyze_all(only_needed: bool = True, user=Depends(need_owner)):
         for gid in targets:
             try:
                 rep = analyze_one(CLIENT, GPUS[gid]["gpu"], second_opinion=True)
-                _append(REAL_REPORTS, {"id": gid, "status": "ok", "report": rep})
+                STORE.append_doc("report", gid, {"id": gid, "status": "ok", "report": rep})
                 add_gpu(GPUS[gid]["gpu"], rep)
                 JOBS[jid]["done"] += 1
             except Exception as e:

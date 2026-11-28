@@ -44,6 +44,7 @@ def main(argv=None):
     e.add_argument("--file", help="verdicts file to score (default: Ember's)")
     sub.add_parser("compare", help="side-by-side accuracy of every verdicts file")
     sub.add_parser("spend", help="show real spend so far")
+    sub.add_parser("migrate-to-pg", help="copy the local SQLite database and files into DATABASE_URL (Postgres)")
     sub.add_parser("seed-users", help="create demo owner/renter/admin accounts (passwords to data/demo_accounts.txt)")
     a = p.parse_args(argv)
 
@@ -60,6 +61,30 @@ def main(argv=None):
         print(f"wrote {len(fleet)} synthetic GPUs to {FLEET} (seed {a.seed})")
         for k, v in sorted(mix.items()):
             print(f"  {k:20s} {v}")
+        return
+
+    if a.cmd == "migrate-to-pg":
+        from .store import Store
+        url = os.environ.get("DATABASE_URL", "")
+        if not url.startswith("postgres"):
+            sys.exit("Set DATABASE_URL to a postgres:// URL")
+        src = Store(DATA / "app.db")
+        # import files into the SQLite docs table first (same logic the server uses)
+        os.environ["GPUPROOF_DB"] = str(DATA / "app.db"); os.environ["GPUPROOF_SCHEDULER"] = "0"
+        import importlib, gpuproof.server  # noqa: F401  (runs the one-time file import)
+        dst = Store(url)
+        tables = [r["name"] for r in src.q("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        for t in tables:
+            rows = src.q(f"SELECT * FROM {t}")
+            if not rows:
+                continue
+            cols = list(rows[0])
+            dst.execute(f"DELETE FROM {t}")
+            for r in rows:
+                dst.execute(f"INSERT INTO {t}({','.join(cols)}) VALUES({','.join('?' * len(cols))})", tuple(r[c] for c in cols))
+            if "id" in cols and isinstance(rows[0]["id"], int):
+                dst.execute(f"SELECT setval(pg_get_serial_sequence('{t}','id'), (SELECT MAX(id) FROM {t}))")
+            print(f"  {t}: {len(rows)} rows")
         return
 
     if a.cmd == "seed-users":

@@ -11,7 +11,7 @@ H = {"X-GPUProof": "1"}
 @pytest.fixture(scope="module")
 def app(tmp_path_factory):
     d = tmp_path_factory.mktemp("flows")
-    os.environ.update(GPUPROOF_DATA_DIR=str(d), GPUPROOF_DB=str(d / "app.db"), GPUPROOF_TRACE_DIR=str(d / "traces"), GPUPROOF_SCHEDULER="0")
+    os.environ.update(GPUPROOF_DATA_DIR=str(d), GPUPROOF_DB=os.environ.get("GPUPROOF_TEST_PG") or str(d / "app.db"), GPUPROOF_TRACE_DIR=str(d / "traces"), GPUPROOF_SCHEDULER="0")
     from gpuproof import cli, llm, synth
     from gpuproof.agent import scan
     from gpuproof.clusters import generate_clusters

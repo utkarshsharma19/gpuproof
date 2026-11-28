@@ -186,6 +186,9 @@ def consistency_checks(results: list[ParseResult], model: str, batches: list[dic
 # ---------------- level 3: challenges ----------------
 
 def _secret(data_dir: Path) -> bytes:
+    env = os.environ.get("GPUPROOF_SERVER_SECRET")
+    if env:
+        return bytes.fromhex(env)
     f = data_dir / "server_secret"
     if not f.exists():
         f.parent.mkdir(parents=True, exist_ok=True)

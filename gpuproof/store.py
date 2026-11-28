@@ -1,4 +1,7 @@
-"""SQLite store: users, sessions, rentals, GPU policies, rule changes, SLAs, audit log.
+"""Store: users, sessions, rentals, GPU policies, rule changes, SLAs, audit log, documents.
+
+Runs on SQLite (local, tests) or PostgreSQL (hosted, e.g. Neon) with the same SQL: code is written
+in SQLite style and translated for Postgres ("?" placeholders, INSERT OR IGNORE/REPLACE, types).
 
 Security notes:
 - Passwords: scrypt with a random 16-byte salt per user. Never stored or logged in plain text.
@@ -73,6 +76,10 @@ CREATE TABLE IF NOT EXISTS ledger (
 CREATE TABLE IF NOT EXISTS readiness (
   id INTEGER PRIMARY KEY, time REAL NOT NULL, target TEXT NOT NULL, intent TEXT NOT NULL, verdict TEXT NOT NULL,
   fingerprint TEXT NOT NULL, body TEXT NOT NULL, trigger TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS docs (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, time REAL NOT NULL, body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS docs_kind_key ON docs(kind, key);
+CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY, time REAL NOT NULL, user_id INTEGER, action TEXT NOT NULL,
   detail TEXT NOT NULL);
@@ -87,32 +94,129 @@ def _th(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+# Primary keys used to translate SQLite's INSERT OR REPLACE into Postgres upserts.
+UPSERT_KEYS = {"approved_measurements": ["value"], "gpu_policy": ["gpu_id"], "ownership": ["gpu_id"], "kv": ["k"]}
+
+
+def pg_sql(sql: str, columns_of=None) -> str:
+    """Translate the SQLite dialect this codebase uses into PostgreSQL."""
+    m = re.match(r"\s*INSERT OR (IGNORE|REPLACE) INTO (\w+)\s*(\([^)]*\))?\s*(VALUES.*)$", sql, re.S | re.I)
+    if m:
+        mode, table, cols, rest = m.groups()
+        head = f"INSERT INTO {table}{cols or ''} {rest}"
+        if mode.upper() == "IGNORE":
+            sql = head + " ON CONFLICT DO NOTHING"
+        else:
+            keys = UPSERT_KEYS[table]
+            names = [c.strip() for c in cols.strip("()").split(",")] if cols else columns_of(table)
+            sets = ", ".join(f"{c}=EXCLUDED.{c}" for c in names if c not in keys)
+            sql = head + f" ON CONFLICT ({', '.join(keys)}) DO UPDATE SET {sets}"
+    return sql.replace("?", "%s")
+
+
+def pg_ddl(ddl: str) -> str:
+    ddl = re.sub(r"\bid INTEGER PRIMARY KEY\b", "id BIGSERIAL PRIMARY KEY", ddl)
+    ddl = re.sub(r"\bREAL\b", "DOUBLE PRECISION", ddl)
+    return re.sub(r"\bBLOB\b", "BYTEA", ddl)
+
+
 class Store:
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, target):
+        """target: a SQLite file path, or a postgres:// URL."""
         self._lock = threading.RLock()
-        self.db = sqlite3.connect(self.path, check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("PRAGMA foreign_keys=ON")
-        self.db.executescript(SCHEMA)
+        self.url = str(target) if str(target).startswith(("postgres://", "postgresql://")) else None
+        self.pg = bool(self.url)
+        self._cols: dict[str, list[str]] = {}
+        if self.pg:
+            self._connect()
+        else:
+            self.path = Path(target)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.db = sqlite3.connect(self.path, check_same_thread=False)
+            self.db.row_factory = sqlite3.Row
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA foreign_keys=ON")
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
+        self.executescript(SCHEMA)
         self._migrate()
-        try:
-            os.chmod(self.path, 0o600)
-        except OSError:
-            pass
+
+    def _connect(self):
+        import psycopg
+        from psycopg.rows import dict_row
+        self.db = psycopg.connect(self.url, autocommit=True, row_factory=dict_row, connect_timeout=20)
+
+    def _run(self, fn):
+        """Run fn(conn); on Postgres reconnect once if the server dropped us (e.g. Neon idle suspend)."""
+        with self._lock:
+            try:
+                return fn()
+            except Exception as e:
+                if not self.pg or "connection" not in str(e).lower() and "closed" not in str(e).lower() \
+                        and "terminat" not in str(e).lower():
+                    raise
+                self._connect()
+                return fn()
+
+    def executescript(self, ddl: str) -> None:
+        if not self.pg:
+            with self._lock:
+                self.db.executescript(ddl)
+                self.db.commit()
+            return
+        for stmt in [x.strip() for x in pg_ddl(ddl).split(";") if x.strip()]:
+            self._run(lambda st=stmt: self.db.execute(st))
+
+    def execute(self, sql: str, args=()) -> int:
+        """Run a write; return the number of rows changed."""
+        def go():
+            if self.pg:
+                return self.db.execute(pg_sql(sql, self._columns), args).rowcount
+            cur = self.db.execute(sql, args)
+            self.db.commit()
+            return cur.rowcount
+        return self._run(go)
+
+    def _columns(self, table: str) -> list[str]:
+        if table not in self._cols:
+            rows = self.db.execute("SELECT column_name FROM information_schema.columns WHERE table_name=%s "
+                                   "ORDER BY ordinal_position", (table,)).fetchall()
+            self._cols[table] = [r["column_name"] for r in rows]
+        return self._cols[table]
 
     def _migrate(self):
         """Add columns introduced after the first schema. Safe to run every start."""
+        cols = (("gpu_ids", "TEXT NOT NULL DEFAULT '[]'"), ("cluster_id", "TEXT"),
+                ("status", "TEXT NOT NULL DEFAULT 'awaiting_sla'"), ("activated", "REAL"),
+                ("ended", "REAL"), ("end_reason", "TEXT"), ("ssh_keys", "TEXT NOT NULL DEFAULT '[]'"),
+                ("network_test", "TEXT"), ("pool_id", "TEXT"))
+        if self.pg:
+            for col, ddl in cols:
+                self.executescript(f"ALTER TABLE rentals ADD COLUMN IF NOT EXISTS {col} {ddl}")
+            return
         have = {r[1] for r in self.db.execute("PRAGMA table_info(rentals)")}
-        for col, ddl in (("gpu_ids", "TEXT NOT NULL DEFAULT '[]'"), ("cluster_id", "TEXT"),
-                         ("status", "TEXT NOT NULL DEFAULT 'awaiting_sla'"), ("activated", "REAL"),
-                         ("ended", "REAL"), ("end_reason", "TEXT"), ("ssh_keys", "TEXT NOT NULL DEFAULT '[]'"),
-                         ("network_test", "TEXT"), ("pool_id", "TEXT")):
+        for col, ddl in cols:
             if col not in have:
                 self.db.execute(f"ALTER TABLE rentals ADD COLUMN {col} {ddl}")
         self.db.commit()
+
+    # ----- documents: JSON records that used to live in files (Render's disk is not persistent) -----
+    def append_doc(self, kind: str, key: str, body: dict) -> None:
+        self.q("INSERT INTO docs(kind,key,time,body) VALUES(?,?,?,?)", (kind, key, time.time(), json.dumps(body)))
+
+    def docs(self, kind: str, key: str | None = None) -> list[dict]:
+        rows = self.q("SELECT body FROM docs WHERE kind=?" + (" AND key=?" if key else "") + " ORDER BY id",
+                      (kind, key) if key else (kind,))
+        return [json.loads(r["body"]) for r in rows]
+
+    def kv_get(self, k: str) -> str | None:
+        r = self.q("SELECT v FROM kv WHERE k=?", (k,), one=True)
+        return r["v"] if r else None
+
+    def kv_set(self, k: str, v: str) -> None:
+        self.q("INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)", (k, v))
 
     def ensure_owner_ref(self, uid: int) -> str:
         """Give a buyer an owner id the first time they own hardware, so they can relist it."""
@@ -124,11 +228,15 @@ class Store:
         return ref
 
     def q(self, sql: str, args=(), one=False):
-        with self._lock:
+        def go():
+            if self.pg:
+                cur = self.db.execute(pg_sql(sql, self._columns), args)
+                return cur.fetchall() if cur.description else []
             cur = self.db.execute(sql, args)
             rows = cur.fetchall()
             self.db.commit()
-        rows = [dict(r) for r in rows]
+            return rows
+        rows = [dict(r) for r in self._run(go)]
         return (rows[0] if rows else None) if one else rows
 
     def audit(self, user_id, action: str, **detail):
@@ -166,9 +274,9 @@ class Store:
     def check_password(self, username: str, password: str):
         row = self.q("SELECT * FROM users WHERE username=?", (username.strip().lower(),), one=True)
         # Hash even when the user is missing so timing does not reveal which usernames exist.
-        salt = row["pw_salt"] if row else b"\0" * 16
+        salt = bytes(row["pw_salt"]) if row else b"\0" * 16
         h = hash_password(password, salt)
-        if row and hmac.compare_digest(h, row["pw_hash"]):
+        if row and hmac.compare_digest(h, bytes(row["pw_hash"])):
             return self.get_user(row["id"])
         return None
 

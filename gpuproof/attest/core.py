@@ -47,6 +47,9 @@ def binding(nonce: bytes, agent_public_b64: str, gpu: dict | None) -> bytes:
 # ---------------- server signing key for results ----------------
 
 def signing_key(data_dir: Path) -> Ed25519PrivateKey:
+    pem = os.environ.get("GPUPROOF_RESULT_KEY_PEM")
+    if pem:
+        return serialization.load_pem_private_key(pem.replace("\\n", "\n").encode(), None)
     f = data_dir / "attest_result_key.pem"
     if not f.exists():
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -91,8 +94,7 @@ CREATE TABLE IF NOT EXISTS approved_measurements (value TEXT PRIMARY KEY, kind T
 
 
 def init(store) -> None:
-    store.db.executescript(SCHEMA)
-    store.db.commit()
+    store.executescript(SCHEMA)
 
 
 def issue_nonce(store, agent_id: str) -> dict:
@@ -106,12 +108,9 @@ def issue_nonce(store, agent_id: str) -> dict:
 def consume_nonce(store, nonce: str, agent_id: str) -> str | None:
     """Atomically mark the nonce used. Returns an error message, or None if it was valid."""
     now = time.time()
-    with store._lock:
-        cur = store.db.execute("UPDATE attest_nonces SET used=? WHERE nonce=? AND agent_id=? AND used IS NULL AND expires>=?",
-                               (now, nonce, agent_id, now))
-        store.db.commit()
-        if cur.rowcount == 1:
-            return None
+    if store.execute("UPDATE attest_nonces SET used=? WHERE nonce=? AND agent_id=? AND used IS NULL AND expires>=?",
+                     (now, nonce, agent_id, now)) == 1:
+        return None
     row = store.q("SELECT * FROM attest_nonces WHERE nonce=?", (nonce,), one=True)
     if not row:
         return "unknown challenge"

@@ -1,7 +1,11 @@
 cryptography
+dcap-qvl
 fastapi
 httpx
 numpy
+psycopg[binary]
 pydantic
+pyjwt[crypto]
 pytest
+stripe
 uvicorn
