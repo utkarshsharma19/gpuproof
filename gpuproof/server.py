@@ -32,6 +32,7 @@ from .readiness import analyze as readiness_analyze, fingerprint as readiness_fp
 from .deals import OPEN as DEAL_OPEN, DealError, apply as deal_apply, delivery_check, inspect as deal_inspect, new_deal
 from .earnings import project
 from .nettest import SandboxError, compile_nft, test_policy
+from . import payments
 from .agentkit import ZERO, agent_id_for
 from .attest import core as attest, nvidia as attest_nvidia
 from .ingest import IngestError, build_records, formats as ingest_formats, parse_any
@@ -161,7 +162,8 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
 
 @app.middleware("http")
 async def security(request: Request, call_next):
-    if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/"):
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/") \
+            and request.url.path != "/api/stripe/webhook":   # Stripe authenticates with a signed header instead
         if request.headers.get("x-gpuproof") != "1":
             return JSONResponse({"detail": "missing CSRF header"}, status_code=403)
         if int(request.headers.get("content-length") or 0) > 6_000_000:
@@ -746,6 +748,7 @@ def _book_rental(r: dict, amount: float):
     for owner, amt in split.items():
         STORE.q("INSERT INTO ledger(time,ref,owner_ref,amount,kind,note) VALUES(?,?,?,?,?,?)",
                 (time.time(), r["id"], owner, amt, "rental", f"{len(gids)} GPU(s)" + (f", pool {pool['id']}" if pool else "")))
+    return split
 
 
 @app.post("/api/rentals/{rid}/end")
@@ -758,7 +761,12 @@ def end_rental(rid: str, body: ReasonIn, user=Depends(need())):
     used = min(r["hours"], (now - r["activated"]) / 3600) if r["activated"] else 0
     STORE.q("UPDATE rentals SET status='ended', ended=?, end_reason=?, total=? WHERE id=?",
             (now, f"{who}: {body.reason}", round(used * r["rate"], 2), rid))
-    _book_rental(r, round(used * r["rate"], 2))
+    owed = round(used * r["rate"], 2)
+    split = _book_rental(r, owed)
+    pay = STORE.q("SELECT * FROM payments WHERE kind='rental' AND ref=? AND status='paid'", (rid,), one=True)
+    if pay and pay["amount"] - owed > 0.5:
+        _refund_payment("rental", rid, round(pay["amount"] - owed, 2), "unused rental time")
+    _release_payments("rental", rid, split)
     STORE.audit(user["id"], "rental_end", rental=rid, by=who, reason=body.reason)
     return _rental_out(_rental(rid, user), user)
 
@@ -985,6 +993,8 @@ def act_deal(did: str, body: DealActIn, user=Depends(need())):
     role = _deal_role(row, user)
     d = json.loads(row["body"])
     sellers = d.get("sellers") or [d["seller_ref"]]
+    if body.action == "fund_escrow" and payments.enabled():
+        raise HTTPException(409, "Pay into escrow with Stripe: use the Pay button.")
     if role == "seller" and body.action == "counter" and user["owner_ref"] != d["seller_ref"]:
         raise HTTPException(409, "Only the pool manager can counter for the pool.")
     if role == "seller" and body.action == "accept" and len(sellers) > 1:
@@ -1042,7 +1052,10 @@ def act_deal(did: str, body: DealActIn, user=Depends(need())):
                     (time.time(), d["id"], owner, amt, "sale", f"{len(d['gpu_ids'])} GPU(s)"))
         _remove_from_pools(d["gpu_ids"])
         _apply_ownership()
+        _release_payments("deal", d["id"], split)
         d["history"].append({"time": time.time(), "by": "system", "action": "transfer", "note": f"{len(d['gpu_ids'])} GPU(s) now owned by the buyer"})
+    if d["status"] == "refunded":
+        _refund_payment("deal", d["id"], None, "dispute resolved for the buyer")
     _save_deal(d)
     STORE.audit(user["id"], f"deal_{body.action}", deal=did, status=d["status"])
     auto_readiness("deal", did, "buy", trigger=f"deal {body.action}")
@@ -1545,7 +1558,7 @@ def sign(sid: str, body: SignIn, user=Depends(need())):
     if s["owner_signed"] and s["renter_signed"]:
         STORE.q("UPDATE slas SET status='active' WHERE id=?", (sid,))
         # Both signed: the rental starts and the renter gets access.
-        STORE.q("UPDATE rentals SET status='active', activated=? WHERE id=? AND status='awaiting_sla'", (time.time(), s["rental_id"]))
+        _maybe_activate(s["rental_id"])
         auto_readiness("rental", s["rental_id"], "rent", trigger="SLA signed, rental active")
     elif s["status"] == "draft":
         STORE.q("UPDATE slas SET status='proposed' WHERE id=?", (sid,))
@@ -2140,3 +2153,180 @@ def job_status(jid: str, user=Depends(need_owner)):
     if not j or j["owner"] != user["owner_ref"]:
         raise HTTPException(404, "No such job.")
     return j
+
+
+# ---------------- payments (Stripe test mode): hold, then release or refund ----------------
+
+def _public_url(request: Request) -> str:
+    return os.environ.get("GPUPROOF_PUBLIC_URL") or str(request.base_url).rstrip("/")
+
+
+def _maybe_activate(rid: str):
+    """A rental starts when both sides signed the SLA and, if payments are on, the renter has paid."""
+    r = STORE.q("SELECT * FROM rentals WHERE id=?", (rid,), one=True)
+    sla = STORE.q("SELECT status FROM slas WHERE rental_id=?", (rid,), one=True)
+    if r and r["status"] == "awaiting_sla" and sla and sla["status"] == "active" and (r["paid"] or not payments.enabled()):
+        STORE.q("UPDATE rentals SET status='active', activated=? WHERE id=?", (time.time(), rid))
+        auto_readiness("rental", rid, "rent", trigger="SLA signed and paid, rental active")
+
+
+class PayIn(BaseModel):
+    pass
+
+
+@app.get("/api/payments/config")
+def payments_config():
+    return {"enabled": payments.enabled(), "mode": "test" if payments.enabled() else "mock",
+            "fee_pct": payments.PLATFORM_FEE_PCT, "test_card": "4242 4242 4242 4242" if payments.enabled() else None}
+
+
+def _start_checkout(kind: str, ref: str, amount: float, payer: dict, title: str, desc: str, back: str, request: Request):
+    if not payments.enabled():
+        raise HTTPException(409, "Payments are in mock mode.")
+    existing = STORE.q("SELECT * FROM payments WHERE kind=? AND ref=? AND status IN ('created','paid')", (kind, ref), one=True)
+    if existing and existing["status"] == "paid":
+        raise HTTPException(409, "Already paid.")
+    base = _public_url(request)
+    s = payments.create_checkout(kind=kind, ref=ref, amount_usd=amount, title=title, description=desc,
+                                 success_url=f"{base}{back}?paid={{CHECKOUT_SESSION_ID}}", cancel_url=f"{base}{back}")
+    STORE.q("INSERT OR REPLACE INTO payments(id,kind,ref,payer_id,amount,status,created,updated) VALUES(?,?,?,?,?,?,?,?)",
+            (s["id"], kind, ref, payer["id"], amount, "created", time.time(), time.time()))
+    STORE.audit(payer["id"], "checkout_started", kind=kind, ref=ref, amount=amount)
+    return {"url": s["url"], "session": s["id"]}
+
+
+@app.post("/api/deals/{did}/pay")
+def pay_deal(did: str, request: Request, user=Depends(need())):
+    row = _deal_row(did)
+    if _deal_role(row, user) != "buyer":
+        raise HTTPException(403, "Only the buyer pays.")
+    d = json.loads(row["body"])
+    if d["status"] not in ("inspected", "inspection_failed"):
+        raise HTTPException(409, "Payment opens after the price is agreed and the inspection ran.")
+    return _start_checkout("deal", did, d["price"], user, f"GPUProof purchase {did}",
+                           f"{len(d['gpu_ids'])} GPU(s). Held by GPUProof until the delivery check passes.", f"/deals/{did}", request)
+
+
+@app.post("/api/rentals/{rid}/pay")
+def pay_rental(rid: str, request: Request, user=Depends(need("renter"))):
+    r = _rental(rid, user)
+    if r["renter_id"] != user["id"] or r["status"] != "awaiting_sla":
+        raise HTTPException(409, "Only the renter pays, before the rental starts.")
+    gids = json.loads(r["gpu_ids"]) or [r["gpu_id"]]
+    return _start_checkout("rental", rid, r["total"], user, f"GPUProof rental {rid}",
+                           f"{len(gids)} GPU(s) for {r['hours']} h. Unused time is refunded.", f"/rentals/{rid}", request)
+
+
+def _settle(session_id: str) -> dict:
+    """Apply a paid checkout exactly once, based on Stripe's own record."""
+    pay = STORE.q("SELECT * FROM payments WHERE id=?", (session_id,), one=True)
+    if not pay:
+        raise HTTPException(404, "Unknown payment.")
+    if pay["status"] != "created":
+        return {"status": pay["status"]}
+    st = payments.session_status(session_id)
+    if not st["paid"]:
+        return {"status": "unpaid"}
+    if st["metadata"].get("gpuproof_ref") != pay["ref"] or abs(st["amount"] - pay["amount"]) > 0.01:
+        STORE.audit(None, "payment_mismatch", session=session_id)
+        raise HTTPException(409, "Payment does not match this order.")
+    n = STORE.execute("UPDATE payments SET status='paid', payment_intent=?, charge=?, updated=? WHERE id=? AND status='created'",
+                      (st["payment_intent"], st["charge"], time.time(), session_id))
+    if n != 1:
+        return {"status": "paid"}   # another request settled it first
+    if pay["kind"] == "deal":
+        row = _deal_row(pay["ref"])
+        d = deal_apply(json.loads(row["body"]), "fund_escrow", "buyer", note=f"paid with Stripe ({st['payment_intent']})")
+        _save_deal(d)
+    else:
+        STORE.q("UPDATE rentals SET paid=? WHERE id=?", (time.time(), pay["ref"]))
+        _maybe_activate(pay["ref"])
+    STORE.audit(pay["payer_id"], "payment_received", kind=pay["kind"], ref=pay["ref"], amount=pay["amount"])
+    return {"status": "paid", "kind": pay["kind"], "ref": pay["ref"]}
+
+
+@app.post("/api/payments/confirm")
+def confirm_payment(session: str, user=Depends(need())):
+    pay = STORE.q("SELECT payer_id FROM payments WHERE id=?", (session,), one=True)
+    if not pay or pay["payer_id"] != user["id"]:
+        raise HTTPException(404, "Unknown payment.")
+    return _settle(session)
+
+
+@app.post("/api/stripe/webhook")
+async def stripe_webhook(request: Request):
+    payload = await request.body()
+    try:
+        event = payments.verify_webhook(payload, request.headers.get("stripe-signature", ""))
+    except Exception:
+        raise HTTPException(400, "Bad signature.")
+    if event.type in ("checkout.session.completed", "checkout.session.async_payment_succeeded"):
+        if event.data.object.payment_status != "unpaid":
+            _settle(event.data.object.id)
+    return {"received": True}
+
+
+def _refund_payment(kind: str, ref: str, amount: float | None, why: str):
+    pay = STORE.q("SELECT * FROM payments WHERE kind=? AND ref=? AND status='paid'", (kind, ref), one=True)
+    if not pay or not payments.enabled():
+        return
+    r = payments.refund(pay["payment_intent"], amount)
+    STORE.q("UPDATE payments SET refunded=refunded+?, updated=? WHERE id=?", (r["amount"], time.time(), pay["id"]))
+    STORE.audit(None, "refund", kind=kind, ref=ref, amount=r["amount"], reason=why, refund=r["id"])
+
+
+def _release_payments(kind: str, ref: str, split: dict[str, float]):
+    """Pay each owner their share (minus the platform fee) from the held payment."""
+    pay = STORE.q("SELECT * FROM payments WHERE kind=? AND ref=? AND status='paid'", (kind, ref), one=True)
+    if not pay or not split:
+        return
+    held = pay["amount"] - pay["refunded"]
+    scale = min(1.0, held / max(sum(split.values()), 0.01))
+    owners, _fee = payments.split_after_fee({o: v * scale for o, v in split.items()})
+    for owner, amt in owners.items():
+        u = STORE.q("SELECT stripe_account FROM users WHERE owner_ref=?", (owner,), one=True)
+        acct = u["stripe_account"] if u else None
+        status, tid, note = "pending", None, "owner has not set up payouts yet"
+        if acct and amt >= 0.5:
+            try:
+                ok, st = payments.owner_can_receive(acct)
+                if ok:
+                    t = payments.transfer(account=acct, amount_usd=amt, group=ref, charge=pay["charge"], note=f"{kind} {ref}")
+                    status, tid, note = "paid", t["id"], "transferred"
+                else:
+                    note = f"payout account not ready ({st})"
+            except Exception as e:
+                status, note = "failed", str(e)[:200]
+        STORE.q("INSERT INTO payouts(time,ref,owner_ref,amount,fee,status,transfer_id,note) VALUES(?,?,?,?,?,?,?,?)",
+                (time.time(), ref, owner, amt, round(split[owner] * scale - amt, 2), status, tid, note))
+    STORE.q("UPDATE payments SET status='released', updated=? WHERE id=?", (time.time(), pay["id"]))
+
+
+@app.get("/api/owner/payouts")
+def owner_payouts(request: Request, user=Depends(need_owner)):
+    acct = STORE.q("SELECT stripe_account FROM users WHERE id=?", (user["id"],), one=True)["stripe_account"]
+    ready, st = (False, "not set up")
+    if acct and payments.enabled():
+        try:
+            ready, st = payments.owner_can_receive(acct)
+        except Exception as e:
+            st = str(e)[:120]
+    rows = STORE.q("SELECT time, ref, amount, fee, status, transfer_id, note FROM payouts WHERE owner_ref=? ORDER BY time DESC LIMIT 200",
+                   (user["owner_ref"],))
+    return {"enabled": payments.enabled(), "account": acct, "ready": ready, "status": st, "payouts": rows}
+
+
+@app.post("/api/owner/payouts/onboard")
+def owner_onboard(request: Request, user=Depends(need_owner)):
+    if not payments.enabled():
+        raise HTTPException(409, "Payments are in mock mode.")
+    acct = STORE.q("SELECT stripe_account FROM users WHERE id=?", (user["id"],), one=True)["stripe_account"]
+    try:
+        if not acct:
+            acct = payments.create_owner_account(user["username"], f"{user['username']}@example.com")
+            STORE.q("UPDATE users SET stripe_account=? WHERE id=?", (acct, user["id"]))
+        url = payments.onboarding_link(acct, f"{_public_url(request)}/owner?view=payouts")
+    except Exception as e:
+        raise HTTPException(409, f"Stripe: {str(e)[:300]}")
+    STORE.audit(user["id"], "payout_onboarding", account=acct)
+    return {"url": url, "account": acct}

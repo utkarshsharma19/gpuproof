@@ -80,6 +80,13 @@ CREATE TABLE IF NOT EXISTS docs (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, time REAL NOT NULL, body TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS docs_kind_key ON docs(kind, key);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS payments (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL, payer_id INTEGER NOT NULL, amount REAL NOT NULL,
+  status TEXT NOT NULL, payment_intent TEXT, charge TEXT, refunded REAL NOT NULL DEFAULT 0, created REAL NOT NULL,
+  updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS payouts (
+  id INTEGER PRIMARY KEY, time REAL NOT NULL, ref TEXT NOT NULL, owner_ref TEXT NOT NULL, amount REAL NOT NULL,
+  fee REAL NOT NULL, status TEXT NOT NULL, transfer_id TEXT, note TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY, time REAL NOT NULL, user_id INTEGER, action TEXT NOT NULL,
   detail TEXT NOT NULL);
@@ -195,11 +202,15 @@ class Store:
         if self.pg:
             for col, ddl in cols:
                 self.executescript(f"ALTER TABLE rentals ADD COLUMN IF NOT EXISTS {col} {ddl}")
+            self.executescript("ALTER TABLE rentals ADD COLUMN IF NOT EXISTS paid REAL")
+            self.executescript("ALTER TABLE users ADD COLUMN IF NOT EXISTS stripe_account TEXT")
             return
         have = {r[1] for r in self.db.execute("PRAGMA table_info(rentals)")}
-        for col, ddl in cols:
+        for col, ddl in cols + (("paid", "REAL"),):
             if col not in have:
                 self.db.execute(f"ALTER TABLE rentals ADD COLUMN {col} {ddl}")
+        if "stripe_account" not in {r[1] for r in self.db.execute("PRAGMA table_info(users)")}:
+            self.db.execute("ALTER TABLE users ADD COLUMN stripe_account TEXT")
         self.db.commit()
 
     # ----- documents: JSON records that used to live in files (Render's disk is not persistent) -----
