@@ -86,6 +86,10 @@ export async function api<T>(path: string, body?: unknown): Promise<T> {
     init.body = JSON.stringify(body);
   }
   const r = await fetch(path, init);
+  if (r.status === 401 && path !== "/api/me" && !path.startsWith("/api/auth/") && !location.pathname.startsWith("/login")) {
+    // session ended (12-hour limit or logged out elsewhere): go to login, then come back here
+    location.href = `/login?expired=1&next=${encodeURIComponent(location.pathname + location.search)}`;
+  }
   const j = await r.json().catch(() => ({}));
   if (!r.ok) {
     const d = (j as { detail?: unknown }).detail;

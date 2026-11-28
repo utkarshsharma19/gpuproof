@@ -6,7 +6,8 @@ import { useAuth } from "../lib/auth";
 import { ErrorText } from "../components/ui";
 
 // Only same-site paths after login, so the page cannot be used as an open redirect.
-const safeNext = (n: string | null) => (n && /^\/[a-z]*$/.test(n) && n !== "/login" ? n : "/dashboard");
+const safeNext = (n: string | null) =>
+  n && /^\/(?!\/)[A-Za-z0-9\/_.?=&%-]*$/.test(n) && !n.startsWith("/login") ? n : "/dashboard";
 
 export default function Login() {
   const [params] = useSearchParams();
@@ -33,6 +34,7 @@ export default function Login() {
         <Link to="/" className="logo" style={{ justifyContent: "center", textDecoration: "none", paddingBottom: 22 }}>
           <span className="logo-mark"><ShieldCheck size={17} /></span>GPUProof
         </Link>
+        {params.get("expired") && <div className="callout warn" style={{ marginBottom: 14 }}>Your session ended (sessions last 12 hours). Log in again to continue where you were.</div>}
         <form className="card" onSubmit={submit}>
           <div className="seg" style={{ display: "flex", margin: "16px 18px 0" }}>
             <button type="button" style={{ flex: 1 }} className={mode === "login" ? "on" : ""} onClick={() => setMode("login")}>Log in</button>
