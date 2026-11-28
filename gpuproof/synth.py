@@ -162,17 +162,23 @@ def _inject(rng: random.Random, fault: str, verdict: str, g: dict, cap: float) -
         g["power_on_hours"] = min(g["power_on_hours"], 17000)
 
 
-def make_gpu(i: int, rng: random.Random) -> dict:
-    model = rng.choice(list(MODELS))
+def make_gpu(i: int, rng: random.Random, *, model: str | None = None, fault_verdict: tuple | None = None,
+             sla_id: str | None = None, gid: str | None = None, owner: str | None = None,
+             region: str | None = None) -> dict:
+    """One synthetic GPU. Overrides are applied after the random draws, so the default fleet
+    for a given seed never changes when overrides are used elsewhere."""
+    m0 = rng.choice(list(MODELS))
+    s0 = rng.choice(list(SLAS))
+    fv0 = _pick(rng, FAULT_MIX)
+    model, sla_id = model or m0, sla_id or s0
+    fault, verdict = fault_verdict or fv0
     price_new, rent_new, typ_power, cap = MODELS[model]
-    sla_id = rng.choice(list(SLAS))
     warranty, sla_text = SLAS[sla_id]
-    fault, verdict = _pick(rng, FAULT_MIX)
 
     age = rng.randint(2, warranty)  # healthy GPUs stay inside warranty
     poh = min(int(age * 730 * rng.uniform(0.3, 0.8)), 17000)
     g = {
-        "id": f"gpu-{i:05d}", "model": model, "age_months": age, "power_on_hours": poh,
+        "id": gid or f"gpu-{i:05d}", "model": model, "age_months": age, "power_on_hours": poh,
         "sla_id": sla_id, "sla_text": sla_text,
         "days": _healthy_days(rng, typ_power, cap), "events": [],
         "listing": {}, "synthetic": True,
@@ -188,6 +194,10 @@ def make_gpu(i: int, rng: random.Random) -> dict:
         "owner": f"owner-{rng.randint(1, 180):03d}",
         "region": rng.choice(REGIONS),
     }
+    if owner:
+        g["listing"]["owner"] = owner
+    if region:
+        g["listing"]["region"] = region
     return g
 
 

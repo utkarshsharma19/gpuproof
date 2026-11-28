@@ -53,6 +53,14 @@ CREATE TABLE IF NOT EXISTS agents (
   agent_id TEXT PRIMARY KEY, owner_ref TEXT NOT NULL, public_key TEXT NOT NULL, label TEXT NOT NULL,
   meta TEXT NOT NULL, created REAL NOT NULL, last_seq INTEGER NOT NULL DEFAULT 0,
   last_hash TEXT NOT NULL, challenge TEXT, gpu_ids TEXT NOT NULL DEFAULT '[]');
+CREATE TABLE IF NOT EXISTS deals (
+  id TEXT PRIMARY KEY, seller_ref TEXT NOT NULL, buyer_id INTEGER NOT NULL, status TEXT NOT NULL,
+  body TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS incidents (
+  id TEXT PRIMARY KEY, rental_id TEXT NOT NULL, opened_by INTEGER NOT NULL, opened REAL NOT NULL,
+  text TEXT NOT NULL, acknowledged REAL, resolved REAL, owner_note TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS ownership (
+  gpu_id TEXT PRIMARY KEY, owner_ref TEXT NOT NULL, since REAL NOT NULL, deal_id TEXT);
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY, time REAL NOT NULL, user_id INTEGER, action TEXT NOT NULL,
   detail TEXT NOT NULL);
@@ -77,10 +85,31 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA foreign_keys=ON")
         self.db.executescript(SCHEMA)
+        self._migrate()
         try:
             os.chmod(self.path, 0o600)
         except OSError:
             pass
+
+    def _migrate(self):
+        """Add columns introduced after the first schema. Safe to run every start."""
+        have = {r[1] for r in self.db.execute("PRAGMA table_info(rentals)")}
+        for col, ddl in (("gpu_ids", "TEXT NOT NULL DEFAULT '[]'"), ("cluster_id", "TEXT"),
+                         ("status", "TEXT NOT NULL DEFAULT 'awaiting_sla'"), ("activated", "REAL"),
+                         ("ended", "REAL"), ("end_reason", "TEXT"), ("ssh_keys", "TEXT NOT NULL DEFAULT '[]'"),
+                         ("network_test", "TEXT")):
+            if col not in have:
+                self.db.execute(f"ALTER TABLE rentals ADD COLUMN {col} {ddl}")
+        self.db.commit()
+
+    def ensure_owner_ref(self, uid: int) -> str:
+        """Give a buyer an owner id the first time they own hardware, so they can relist it."""
+        u = self.q("SELECT owner_ref FROM users WHERE id=?", (uid,), one=True)
+        if u and u["owner_ref"]:
+            return u["owner_ref"]
+        ref = "owner-u" + secrets.token_hex(3)
+        self.q("UPDATE users SET owner_ref=? WHERE id=?", (ref, uid))
+        return ref
 
     def q(self, sql: str, args=(), one=False):
         with self._lock:

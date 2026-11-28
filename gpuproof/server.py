@@ -26,7 +26,10 @@ from pydantic import BaseModel, Field, ValidationError
 
 from .agent import VERDICTS, analyze_one, load_verdicts
 from .cli import DATA, FLEET, verdicts_path
+from .clusters import cluster_report, lot_price, pick_gpus
+from .deals import OPEN as DEAL_OPEN, DealError, apply as deal_apply, delivery_check, inspect as deal_inspect, new_deal
 from .earnings import project
+from .nettest import SandboxError, compile_nft, test_policy
 from .agentkit import ZERO, agent_id_for
 from .ingest import IngestError, build_records, formats as ingest_formats, parse_any
 from .verify import LEVEL_TEXT, consistency_checks, issue_challenge, level as verify_level, verify_chain, verify_challenge
@@ -92,6 +95,11 @@ def _load():
 
 
 SOURCE = _load()
+CLUSTERS: dict[str, dict] = {}
+CLUSTERS_FILE = DATA / "clusters.jsonl"
+for _c in (load_fleet(CLUSTERS_FILE) if CLUSTERS_FILE.exists() else []):
+    _c.pop("truth", None)
+    CLUSTERS[_c["id"]] = _c
 
 
 def _append(path: Path, row: dict):
@@ -138,6 +146,16 @@ def need(*roles):
             raise HTTPException(403, f"This needs a {' or '.join(roles)} account.")
         return u
     return dep
+
+
+def need_owner(request: Request):
+    """Anyone who owns hardware: owner accounts, and buyers after a completed purchase."""
+    u = me(request)
+    if not u:
+        raise HTTPException(401, "Please log in.")
+    if u["role"] != "admin" and not u["owner_ref"]:
+        raise HTTPException(403, "This needs an owner account.")
+    return u
 
 
 def _model_error(e: Exception):
@@ -326,40 +344,171 @@ def gpu_detail(gid: str):
             "renter_scope": _scope(gid).model_dump()}
 
 
-# ---------------- buy / rent ----------------
+# ---------------- ownership, availability ----------------
+
+def _apply_ownership():
+    for o in STORE.q("SELECT gpu_id, owner_ref FROM ownership"):
+        if o["gpu_id"] in GPUS:
+            x = GPUS[o["gpu_id"]]
+            x["gpu"]["listing"]["owner"] = o["owner_ref"]
+            for r in ROWS:
+                if r["id"] == o["gpu_id"]:
+                    r["owner"] = o["owner_ref"]
+
+
+_apply_ownership()
+ACTIVE_RENTAL = ("awaiting_sla", "active")
+
+
+def busy_gpus() -> dict[str, str]:
+    """GPU id -> why it is not available (active/pending rental, or reserved by an open deal)."""
+    busy = {}
+    for r in STORE.q("SELECT id, gpu_ids, status FROM rentals WHERE status IN ('awaiting_sla','active')"):
+        for g in json.loads(r["gpu_ids"]):
+            busy[g] = f"rented ({r['id']})"
+    for d in STORE.q("SELECT id, body FROM deals WHERE status IN (%s)" % ",".join("?" * len(DEAL_OPEN)), tuple(DEAL_OPEN)):
+        for g in json.loads(d["body"])["gpu_ids"]:
+            busy[g] = f"reserved by deal {d['id']}"
+    return busy
+
+
+def _gpu_state(gid: str) -> dict:
+    x = GPUS[gid]
+    rep, g = x["report"], x["gpu"]
+    return {"verdict": rep["verdict"] if rep else None, "score": rep["score"] if rep else None,
+            "level": (g.get("verification") or {}).get("level"), "synthetic": g.get("synthetic", True)}
+
+
+# ---------------- clusters ----------------
+
+def _cluster(cid: str) -> dict:
+    if cid not in CLUSTERS:
+        raise HTTPException(404, "No such cluster.")
+    return CLUSTERS[cid]
+
+
+def _cluster_view(c: dict) -> dict:
+    owned = {gid for n in c["nodes"] for gid in n["gpus"] if gid in GPUS and GPUS[gid]["gpu"]["listing"]["owner"] == c["owner"]}
+    rep = cluster_report(c, {gid: GPUS[gid]["report"] for n in c["nodes"] for gid in n["gpus"] if gid in GPUS})
+    busy = busy_gpus()
+    for row in rep["gpu_rows"]:
+        row["status"] = "sold" if row["id"] not in owned else ("busy" if row["id"] in busy else "available")
+        row["level"] = _gpu_state(row["id"])["level"] if row["id"] in GPUS else None
+    avail = [g for g in rep["gpu_rows"] if g["status"] == "available"]
+    rent_rates = [GPUS[g["id"]]["series"]["rent"][-1] for g in avail]
+    return {"id": c["id"], "name": c["name"], "model": c["model"], "owner": c["owner"], "region": c["region"],
+            "synthetic": c.get("synthetic", True), "fabric": c["fabric"], "report": rep,
+            "available": len(avail), "sold": sum(g["status"] == "sold" for g in rep["gpu_rows"]),
+            "rent_per_gpu_hr": round(sum(rent_rates) / len(rent_rates), 2) if rent_rates else None,
+            "buy_all_available": lot_price(rep, {g["id"]: GPUS[g["id"]]["series"]["buy"][-1] for g in avail}, [g["id"] for g in avail]),
+            "listing": c.get("listing", {"for_rent": True, "for_sale": True})}
+
+
+@app.get("/api/clusters")
+def list_clusters():
+    out = []
+    for c in CLUSTERS.values():
+        v = _cluster_view(c)
+        r = v["report"]
+        out.append({k: v[k] for k in ("id", "name", "model", "owner", "region", "synthetic", "available", "sold",
+                                      "rent_per_gpu_hr", "buy_all_available", "listing")} |
+                   {"verdict": r["verdict"], "score": r["score"], "gpus": r["gpus"], "nodes": r["nodes"],
+                    "counts": r["counts"], "training_at_scale": r["training_at_scale"], "usable_gpus": r["usable_gpus"],
+                    "fabric": c["fabric"]["kind"], "fabric_ratio": r["fabric_ratio"]})
+    return sorted(out, key=lambda c: c["id"])
+
+
+@app.get("/api/clusters/{cid}")
+def cluster_detail(cid: str):
+    c = _cluster(cid)
+    return _cluster_view(c) | {"nodes": [{"id": n["id"], "gpus": n["gpus"], "fabric_days": n["fabric_days"]} for n in c["nodes"]]}
+
+
+class ClusterIn(BaseModel):
+    name: str = Field(min_length=3, max_length=80)
+    gpu_ids: list[str] = Field(min_length=2, max_length=512)
+    fabric: str = Field(max_length=40)
+    expected_busbw_gbps: float = Field(gt=0, le=1000)
+    measured_busbw_gbps: float = Field(gt=0, le=1000)
+    gpus_per_node: int = Field(8, ge=1, le=16)
+    for_rent: bool = True
+    for_sale: bool = False
+
+
+@app.post("/api/owner/clusters")
+def create_cluster(body: ClusterIn, user=Depends(need_owner)):
+    """Group GPUs you own into a cluster listing. Fabric numbers are owner-stated until measured by an agent."""
+    for gid in body.gpu_ids:
+        _own(gid, user)
+    in_use = {g for c in CLUSTERS.values() for n in c["nodes"] for g in n["gpus"]}
+    if in_use & set(body.gpu_ids):
+        raise HTTPException(409, "Some GPUs are already in a cluster.")
+    cid = "cu-" + uuid.uuid4().hex[:8]
+    ids = list(dict.fromkeys(body.gpu_ids))
+    nodes = [{"id": f"n{i // body.gpus_per_node + 1}", "gpus": ids[i:i + body.gpus_per_node],
+              "fabric_days": [{"d": d, "link_errors": 0, "link_flaps": 0, "pfc_pause_per_min": 0,
+                               "ecn_marks_per_min": 0, "drops": 0} for d in range(1, 8)]}
+             for i in range(0, len(ids), body.gpus_per_node)]
+    c = {"id": cid, "name": body.name, "model": GPUS[ids[0]]["gpu"]["model"], "owner": user["owner_ref"],
+         "region": GPUS[ids[0]]["gpu"]["listing"]["region"], "nodes": nodes, "synthetic": all(GPUS[g]["gpu"].get("synthetic", True) for g in ids),
+         "fabric": {"kind": body.fabric, "expected_busbw_gbps": body.expected_busbw_gbps,
+                    "measured_busbw_gbps": body.measured_busbw_gbps, "test": "stated by owner, not measured"},
+         "listing": {"for_rent": body.for_rent, "for_sale": body.for_sale}}
+    CLUSTERS[cid] = c
+    _append(CLUSTERS_FILE, c)
+    STORE.audit(user["id"], "cluster_create", cluster=cid, gpus=len(ids))
+    return cluster_detail(cid)
+
+
+# ---------------- rentals: lifecycle ----------------
 
 class RentIn(BaseModel):
     hours: int = Field(24, ge=1, le=24 * 90)
 
 
-@app.post("/api/gpus/{gid}/buy")
-def buy(gid: str, user=Depends(need("renter"))):
-    x = _gpu(gid)
-    oid = "ord-" + uuid.uuid4().hex[:10]
-    price = x["series"]["buy"][-1]
-    STORE.q("INSERT INTO orders VALUES(?,?,?,?,?)", (oid, gid, user["id"], price, time.time()))
-    STORE.audit(user["id"], "mock_buy", gpu=gid, order=oid, price=price)
-    return {"id": oid, "gpu": gid, "price_usd": price, "status": "mock order: no payment taken, nothing ships"}
+class ClusterRentIn(RentIn):
+    count: int = Field(8, ge=1, le=512)
+
+
+def _create_rental(user: dict, gpu_ids: list[str], hours: int, cluster_id: str | None) -> dict:
+    owners = {GPUS[g]["gpu"]["listing"]["owner"] for g in gpu_ids}
+    if len(owners) != 1:
+        raise HTTPException(409, "All GPUs in one rental must belong to the same owner.")
+    with LOCK:
+        busy = busy_gpus()
+        taken = [g for g in gpu_ids if g in busy]
+        if taken:
+            raise HTTPException(409, f"{taken[0]} is not available: {busy[taken[0]]}.")
+        rate = round(sum(GPUS[g]["series"]["rent"][-1] for g in gpu_ids), 2)  # $/hr for the whole set
+        rid = "rent-" + uuid.uuid4().hex[:10]
+        owner = owners.pop()
+        STORE.q("INSERT INTO rentals(id,gpu_id,owner_ref,renter_id,hours,rate,total,created,gpu_ids,cluster_id,status)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (rid, gpu_ids[0], owner, user["id"], hours, rate, round(rate * hours, 2), time.time(),
+                 json.dumps(gpu_ids), cluster_id, "awaiting_sla"))
+    t = draft_terms(GPUS[gpu_ids[0]]["gpu"])
+    sid = "sla-" + uuid.uuid4().hex[:10]
+    STORE.q("INSERT INTO slas(id,rental_id,gpu_id,owner_ref,renter_id,terms,terms_hash,status,created) VALUES(?,?,?,?,?,?,?,?,?)",
+            (sid, rid, gpu_ids[0], owner, user["id"], t.model_dump_json(), terms_hash(t), "draft", time.time()))
+    STORE.audit(user["id"], "rent", rental=rid, gpus=len(gpu_ids), cluster=cluster_id, hours=hours, sla=sid)
+    return _rental_out(_rental(rid, user), user)
 
 
 @app.post("/api/gpus/{gid}/rent")
 def rent(gid: str, body: RentIn, user=Depends(need("renter"))):
-    x = _gpu(gid)
-    g = x["gpu"]
-    rid = "rent-" + uuid.uuid4().hex[:10]
-    rate = x["series"]["rent"][-1]
-    total = round(rate * body.hours, 2)
-    STORE.q("INSERT INTO rentals(id,gpu_id,owner_ref,renter_id,hours,rate,total,created) VALUES(?,?,?,?,?,?,?,?)",
-            (rid, gid, g["listing"]["owner"], user["id"], body.hours, rate, total, time.time()))
-    # Auto-drafted SLA from the listing; both sides must sign before it is active.
-    t = draft_terms(g)
-    sid = "sla-" + uuid.uuid4().hex[:10]
-    STORE.q("INSERT INTO slas(id,rental_id,gpu_id,owner_ref,renter_id,terms,terms_hash,status,created)"
-            " VALUES(?,?,?,?,?,?,?,?,?)",
-            (sid, rid, gid, g["listing"]["owner"], user["id"], t.model_dump_json(), terms_hash(t),
-             "draft", time.time()))
-    STORE.audit(user["id"], "mock_rent", gpu=gid, rental=rid, hours=body.hours, total=total, sla=sid)
-    return _rental_out(_rental(rid, user))
+    _gpu(gid)
+    return _create_rental(user, [gid], body.hours, None)
+
+
+@app.post("/api/clusters/{cid}/rent")
+def rent_cluster(cid: str, body: ClusterRentIn, user=Depends(need("renter"))):
+    v = _cluster_view(_cluster(cid))
+    if not v["listing"].get("for_rent", True):
+        raise HTTPException(409, "This cluster is not offered for rent.")
+    picked = pick_gpus(v["report"], body.count, set(busy_gpus()) | {g["id"] for g in v["report"]["gpu_rows"] if g["status"] == "sold"})
+    if len(picked) < body.count:
+        raise HTTPException(409, f"Only {len(picked)} healthy GPUs are free in this cluster right now.")
+    return _create_rental(user, picked, body.hours, cid)
 
 
 def _rental(rid: str, user: dict) -> dict:
@@ -371,30 +520,369 @@ def _rental(rid: str, user: dict) -> dict:
     return r
 
 
-def _rental_out(r: dict) -> dict:
+def _usage(r: dict) -> dict:
+    now = time.time()
+    if r["status"] == "active" and r["activated"]:
+        used = min(r["hours"], (now - r["activated"]) / 3600)
+    elif r["status"] == "ended" and r["activated"]:
+        used = min(r["hours"], ((r["ended"] or now) - r["activated"]) / 3600)
+    else:
+        used = 0.0
+    return {"hours_used": round(used, 3), "hours_left": round(max(0, r["hours"] - used), 3) if r["status"] == "active" else 0,
+            "cost_so_far": round(used * r["rate"], 2),
+            "ends_at": (r["activated"] + r["hours"] * 3600) if r["activated"] and r["status"] == "active" else None}
+
+
+def _rental_out(r: dict, viewer: dict | None = None) -> dict:
     renter = STORE.get_user(r["renter_id"])
-    sla = STORE.q("SELECT id,status FROM slas WHERE rental_id=?", (r["id"],), one=True)
-    return {"id": r["id"], "gpu": r["gpu_id"], "owner": r["owner_ref"],
-            "renter": renter["username"] if renter else "?", "hours": r["hours"],
-            "rate_per_hr": r["rate"], "total_usd": r["total"], "created": r["created"],
+    sla = STORE.q("SELECT id,status,last_check FROM slas WHERE rental_id=?", (r["id"],), one=True)
+    gids = json.loads(r["gpu_ids"]) or [r["gpu_id"]]
+    is_renter = viewer is not None and viewer["id"] == r["renter_id"]
+    keys = json.loads(r["ssh_keys"])
+    access = None
+    if r["status"] == "active" and (is_renter or (viewer and viewer["role"] == "admin")):
+        host = f"{r['id']}.demo.gpuproof.invalid"
+        access = {"ssh": f"ssh -p 2222 gpuproof@{host}" if keys else None, "jupyter": f"https://{host}/lab",
+                  "ssh_keys": [{"fingerprint": k["fingerprint"], "comment": k["comment"]} for k in keys],
+                  "note": "Demo access details. No real machine is behind this host name."}
+    inc = STORE.q("SELECT * FROM incidents WHERE rental_id=? ORDER BY opened DESC", (r["id"],))
+    last = json.loads(sla["last_check"]) if sla and sla["last_check"] else None
+    nt = json.loads(r["network_test"]) if r["network_test"] else None
+    return {"id": r["id"], "gpu": gids[0], "gpu_ids": gids, "cluster_id": r["cluster_id"], "owner": r["owner_ref"],
+            "renter": renter["username"] if renter else "?", "hours": r["hours"], "rate_per_hr": r["rate"],
+            "total_usd": r["total"], "created": r["created"], "activated": r["activated"], "ended": r["ended"],
+            "end_reason": r["end_reason"], "state": r["status"], "usage": _usage(r),
+            "gpus": [{"id": g, "model": GPUS[g]["gpu"]["model"], **_gpu_state(g)} for g in gids if g in GPUS],
             "renter_rules": json.loads(r["renter_rules"]), "renter_text": r["renter_text"],
-            "sla": sla, "status": "mock rental: no payment, no real access"}
+            "sla": {"id": sla["id"], "status": sla["status"], "compliance": last["result"]["status"] if last else None,
+                    "credit_pct": last["result"]["credit_pct"] if last else None} if sla else None,
+            "access": access, "incidents": [_incident_out(i, r) for i in inc],
+            "network_test": {k: nt[k] for k in ("mode", "ok", "passed", "total", "time") if k in nt} if nt else None,
+            "status": "mock rental: no payment, no real access"}
 
 
 @app.get("/api/rentals")
 def my_rentals(user=Depends(need())):
     if user["role"] == "admin":
         rows = STORE.q("SELECT * FROM rentals ORDER BY created DESC LIMIT 200")
-    elif user["role"] == "owner":
-        rows = STORE.q("SELECT * FROM rentals WHERE owner_ref=? ORDER BY created DESC", (user["owner_ref"],))
     else:
-        rows = STORE.q("SELECT * FROM rentals WHERE renter_id=? ORDER BY created DESC", (user["id"],))
-    return [_rental_out(r) for r in rows]
+        rows = STORE.q("SELECT * FROM rentals WHERE renter_id=? OR owner_ref=? ORDER BY created DESC",
+                       (user["id"], user["owner_ref"] or "-"))
+    return [_rental_out(r, user) for r in rows]
 
 
 @app.get("/api/rentals/{rid}")
 def rental(rid: str, user=Depends(need())):
-    return _rental_out(_rental(rid, user))
+    return _rental_out(_rental(rid, user), user)
+
+
+SSH_KEY = __import__("re").compile(r"^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) ([A-Za-z0-9+/]{40,}={0,3})( [\x20-\x7e]{0,100})?$")
+
+
+class SshKeyIn(BaseModel):
+    key: str = Field(max_length=2000)
+
+
+@app.post("/api/rentals/{rid}/ssh-keys")
+def add_ssh_key(rid: str, body: SshKeyIn, user=Depends(need("renter"))):
+    r = _rental(rid, user)
+    if r["renter_id"] != user["id"]:
+        raise HTTPException(403, "Only the renter can add keys.")
+    m = SSH_KEY.match(body.key.strip())
+    if not m:
+        raise HTTPException(422, "That is not an SSH public key. Paste the contents of ~/.ssh/id_ed25519.pub.")
+    try:
+        raw = base64.b64decode(m.group(3), validate=True)
+    except ValueError:
+        raise HTTPException(422, "The key data is not valid base64.")
+    fp = "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=")
+    keys = json.loads(r["ssh_keys"])
+    if len(keys) >= 5:
+        raise HTTPException(409, "At most 5 keys per rental.")
+    if any(k["fingerprint"] == fp for k in keys):
+        raise HTTPException(409, "That key is already added.")
+    keys.append({"fingerprint": fp, "type": m.group(1), "comment": (m.group(4) or "").strip()[:60], "key": body.key.strip()})
+    STORE.q("UPDATE rentals SET ssh_keys=? WHERE id=?", (json.dumps(keys), rid))
+    STORE.audit(user["id"], "ssh_key_add", rental=rid, fingerprint=fp)
+    return _rental_out(_rental(rid, user), user)
+
+
+class HoursIn(BaseModel):
+    hours: int = Field(ge=1, le=24 * 30)
+
+
+@app.post("/api/rentals/{rid}/extend")
+def extend(rid: str, body: HoursIn, user=Depends(need("renter"))):
+    r = _rental(rid, user)
+    if r["renter_id"] != user["id"] or r["status"] != "active":
+        raise HTTPException(409, "Only an active rental can be extended, by its renter.")
+    hours = r["hours"] + body.hours
+    STORE.q("UPDATE rentals SET hours=?, total=? WHERE id=?", (hours, round(r["rate"] * hours, 2), rid))
+    STORE.audit(user["id"], "rental_extend", rental=rid, hours=body.hours)
+    return _rental_out(_rental(rid, user), user)
+
+
+class ReasonIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=300)
+
+
+@app.post("/api/rentals/{rid}/end")
+def end_rental(rid: str, body: ReasonIn, user=Depends(need())):
+    r = _rental(rid, user)
+    if r["status"] not in ACTIVE_RENTAL:
+        raise HTTPException(409, "This rental has already ended.")
+    who = "renter" if r["renter_id"] == user["id"] else "owner" if r["owner_ref"] == user["owner_ref"] else "admin"
+    now = time.time()
+    used = min(r["hours"], (now - r["activated"]) / 3600) if r["activated"] else 0
+    STORE.q("UPDATE rentals SET status='ended', ended=?, end_reason=?, total=? WHERE id=?",
+            (now, f"{who}: {body.reason}", round(used * r["rate"], 2), rid))
+    STORE.audit(user["id"], "rental_end", rental=rid, by=who, reason=body.reason)
+    return _rental_out(_rental(rid, user), user)
+
+
+def _incident_out(i: dict, r: dict) -> dict:
+    sla = STORE.q("SELECT terms FROM slas WHERE rental_id=?", (r["id"],), one=True)
+    limit_h = json.loads(sla["terms"])["response_hours"] if sla else 24
+    deadline = i["opened"] + limit_h * 3600
+    answered = i["acknowledged"] or time.time()
+    return {"id": i["id"], "opened": i["opened"], "text": i["text"], "acknowledged": i["acknowledged"],
+            "resolved": i["resolved"], "owner_note": i["owner_note"], "response_deadline": deadline,
+            "late": answered > deadline, "status": "resolved" if i["resolved"] else "acknowledged" if i["acknowledged"] else "open"}
+
+
+@app.post("/api/rentals/{rid}/incidents")
+def open_incident(rid: str, body: ReasonIn, user=Depends(need("renter"))):
+    r = _rental(rid, user)
+    if r["renter_id"] != user["id"] or r["status"] != "active":
+        raise HTTPException(409, "Problems can be reported on an active rental by its renter.")
+    iid = "inc-" + uuid.uuid4().hex[:8]
+    STORE.q("INSERT INTO incidents(id,rental_id,opened_by,opened,text) VALUES(?,?,?,?,?)", (iid, rid, user["id"], time.time(), body.reason))
+    STORE.audit(user["id"], "incident_open", rental=rid, incident=iid)
+    return _rental_out(_rental(rid, user), user)
+
+
+class IncidentActIn(BaseModel):
+    action: str
+    note: str = Field("", max_length=500)
+
+
+@app.post("/api/incidents/{iid}")
+def act_incident(iid: str, body: IncidentActIn, user=Depends(need_owner)):
+    i = STORE.q("SELECT * FROM incidents WHERE id=?", (iid,), one=True)
+    if not i:
+        raise HTTPException(404, "No such incident.")
+    r = _rental(i["rental_id"], user)
+    if r["owner_ref"] != user["owner_ref"] and user["role"] != "admin":
+        raise HTTPException(404, "No such incident.")
+    now = time.time()
+    if body.action == "acknowledge" and not i["acknowledged"]:
+        STORE.q("UPDATE incidents SET acknowledged=?, owner_note=? WHERE id=?", (now, body.note, iid))
+    elif body.action == "resolve" and not i["resolved"]:
+        STORE.q("UPDATE incidents SET acknowledged=COALESCE(acknowledged, ?), resolved=?, owner_note=? WHERE id=?", (now, now, body.note, iid))
+    else:
+        raise HTTPException(409, "Nothing to do.")
+    STORE.audit(user["id"], f"incident_{body.action}", incident=iid)
+    return _rental_out(_rental(r["id"], user), user)
+
+
+@app.post("/api/rentals/{rid}/network-test")
+def network_test(rid: str, user=Depends(need())):
+    """Apply this rental's effective rules in a throwaway Docker sandbox and test them with real connections."""
+    r = _rental(rid, user)
+    pol = effective_policy(_owner_rules(r["gpu_id"]), [Rule(**x) for x in json.loads(r["renter_rules"])])
+    try:
+        res = test_policy(pol["rules"])
+    except SandboxError as e:
+        raise HTTPException(409, str(e))
+    res["time"] = time.time()
+    STORE.q("UPDATE rentals SET network_test=? WHERE id=?", (json.dumps(res), rid))
+    STORE.audit(user["id"], "network_test", rental=rid, mode=res["mode"], passed=res["passed"], total=res["total"])
+    return res
+
+
+@app.get("/api/rentals/{rid}/network-test")
+def last_network_test(rid: str, user=Depends(need())):
+    r = _rental(rid, user)
+    return json.loads(r["network_test"]) if r["network_test"] else None
+
+
+@app.get("/api/rentals/{rid}/nftables")
+def nftables(rid: str, user=Depends(need())):
+    r = _rental(rid, user)
+    pol = effective_policy(_owner_rules(r["gpu_id"]), [Rule(**x) for x in json.loads(r["renter_rules"])])
+    return compile_nft(pol["rules"])
+
+
+# ---------------- deals: buying and selling GPUs and clusters ----------------
+
+class DealIn(BaseModel):
+    gpu_id: str | None = None
+    cluster_id: str | None = None
+    selection: str = Field("available", pattern="^(available|healthy|count)$")
+    count: int = Field(8, ge=1, le=512)
+    offer: float | None = Field(None, gt=0, le=50_000_000)
+    note: str = Field("", max_length=300)
+
+
+def _deal_row(did: str) -> dict:
+    d = STORE.q("SELECT * FROM deals WHERE id=?", (did,), one=True)
+    if not d:
+        raise HTTPException(404, "No such deal.")
+    return d
+
+
+def _deal_role(d: dict, user: dict) -> str:
+    if user["role"] == "admin":
+        return "admin"
+    if d["buyer_id"] == user["id"]:
+        return "buyer"
+    if user["owner_ref"] and d["seller_ref"] == user["owner_ref"]:
+        return "seller"
+    raise HTTPException(404, "No such deal.")
+
+
+def _deal_out(d: dict, user: dict) -> dict:
+    body = json.loads(d["body"])
+    buyer = STORE.get_user(d["buyer_id"])
+    return body | {"buyer": buyer["username"] if buyer else "?", "you_are": _deal_role(d, user),
+                   "gpus": [{"id": g, "model": GPUS[g]["gpu"]["model"], **_gpu_state(g)} for g in body["gpu_ids"] if g in GPUS],
+                   "note": "Mock escrow and shipping: no money or hardware moves in this demo."}
+
+
+def _save_deal(body: dict):
+    STORE.q("INSERT INTO deals(id,seller_ref,buyer_id,status,body,created,updated) VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET status=excluded.status, body=excluded.body, updated=excluded.updated",
+            (body["id"], body["seller_ref"], body["buyer_id"], body["status"], json.dumps(body), body["created"], body["updated"]))
+
+
+@app.post("/api/deals")
+def make_offer(body: DealIn, user=Depends(need())):
+    if user["role"] == "admin":
+        raise HTTPException(403, "Admins cannot buy.")
+    busy = busy_gpus()
+    if body.cluster_id:
+        v = _cluster_view(_cluster(body.cluster_id))
+        if not v["listing"].get("for_sale", True):
+            raise HTTPException(409, "This cluster is not for sale.")
+        avail = [g for g in v["report"]["gpu_rows"] if g["status"] == "available" and g["id"] not in busy]
+        if body.selection == "healthy":
+            avail = [g for g in avail if g["verdict"] == "healthy"]
+        ids = [g["id"] for g in avail] if body.selection != "count" else pick_gpus(v["report"], body.count, set(busy) | {g["id"] for g in v["report"]["gpu_rows"] if g["status"] != "available"})
+        kind, seller = "cluster", v["owner"]
+    elif body.gpu_id:
+        _gpu(body.gpu_id)
+        if body.gpu_id in busy:
+            raise HTTPException(409, f"Not available: {busy[body.gpu_id]}.")
+        ids, kind, seller = [body.gpu_id], "gpu", GPUS[body.gpu_id]["gpu"]["listing"]["owner"]
+    else:
+        raise HTTPException(422, "Choose a GPU or a cluster.")
+    if not ids:
+        raise HTTPException(409, "No GPUs match that selection right now.")
+    if user["owner_ref"] and seller == user["owner_ref"]:
+        raise HTTPException(409, "You already own these GPUs.")
+    asking = round(sum(GPUS[g]["series"]["buy"][-1] for g in ids), 2)
+    try:
+        d = new_deal(deal_id="deal-" + uuid.uuid4().hex[:10], kind=kind, gpu_ids=ids, cluster_id=body.cluster_id,
+                     seller_ref=seller, buyer_id=user["id"], asking=asking, offer=body.offer or asking, note=body.note)
+    except DealError as e:
+        raise HTTPException(422, str(e))
+    with LOCK:
+        if set(ids) & set(busy_gpus()):
+            raise HTTPException(409, "Someone else just reserved some of these GPUs.")
+        _save_deal(d)
+    STORE.audit(user["id"], "deal_offer", deal=d["id"], gpus=len(ids), offer=d["offer"])
+    return _deal_out(_deal_row(d["id"]), user)
+
+
+@app.post("/api/gpus/{gid}/buy")
+def buy(gid: str, user=Depends(need())):
+    """Kept for the single-GPU button: opens a deal at the asking price."""
+    return make_offer(DealIn(gpu_id=gid), user)
+
+
+@app.get("/api/deals")
+def my_deals(user=Depends(need())):
+    if user["role"] == "admin":
+        rows = STORE.q("SELECT * FROM deals ORDER BY updated DESC LIMIT 200")
+    else:
+        rows = STORE.q("SELECT * FROM deals WHERE buyer_id=? OR seller_ref=? ORDER BY updated DESC", (user["id"], user["owner_ref"] or "-"))
+    return [_deal_out(d, user) for d in rows]
+
+
+@app.get("/api/deals/{did}")
+def get_deal(did: str, user=Depends(need())):
+    return _deal_out(_deal_row(did), user)
+
+
+class DealActIn(BaseModel):
+    action: str = Field(max_length=30)
+    amount: float | None = Field(None, gt=0, le=50_000_000)
+    note: str = Field("", max_length=300)
+
+
+@app.post("/api/deals/{did}/act")
+def act_deal(did: str, body: DealActIn, user=Depends(need())):
+    row = _deal_row(did)
+    role = _deal_role(row, user)
+    d = json.loads(row["body"])
+    try:
+        d = deal_apply(d, body.action, role, amount=body.amount, note=body.note)
+    except DealError as e:
+        raise HTTPException(409, str(e))
+    states = {g: _gpu_state(g) for g in d["gpu_ids"] if g in GPUS}
+    crep = None
+    if d["cluster_id"] and d["cluster_id"] in CLUSTERS:
+        c = CLUSTERS[d["cluster_id"]]
+        crep = cluster_report({**c, "nodes": [{**n, "gpus": [g for g in n["gpus"] if g in d["gpu_ids"]]} for n in c["nodes"]
+                                               if any(g in d["gpu_ids"] for g in n["gpus"])]},
+                              {g: GPUS[g]["report"] for g in d["gpu_ids"] if g in GPUS})
+    if d["status"] == "accepted":
+        # Inspection runs automatically the moment terms are agreed, and freezes a snapshot.
+        ins = deal_inspect(states, crep)
+        d["inspection"] = ins
+        d["status"] = "inspected" if ins["ok"] else "inspection_failed"
+        d["history"].append({"time": time.time(), "by": "system", "action": "inspect",
+                             "note": "passed" if ins["ok"] else "; ".join(ins["problems"])[:300]})
+    if body.action == "accept_delivery":
+        chk = delivery_check(d["inspection"]["snapshot"], states)
+        d["delivery"] = chk
+        if not chk["ok"]:
+            # Health got worse since inspection: do not complete; the buyer can dispute.
+            d["status"] = "shipped"
+            d["history"][-1]["note"] = "delivery check failed: " + ", ".join(w["gpu"] for w in chk["worse"])
+            _save_deal(d)
+            raise HTTPException(409, "Delivery check failed: health is worse than at inspection. Open a dispute instead.")
+    if d["status"] == "completed":
+        buyer_ref = STORE.ensure_owner_ref(d["buyer_id"])
+        for g in d["gpu_ids"]:
+            STORE.q("INSERT INTO ownership(gpu_id,owner_ref,since,deal_id) VALUES(?,?,?,?) "
+                    "ON CONFLICT(gpu_id) DO UPDATE SET owner_ref=excluded.owner_ref, since=excluded.since, deal_id=excluded.deal_id",
+                    (g, buyer_ref, time.time(), d["id"]))
+        _apply_ownership()
+        d["history"].append({"time": time.time(), "by": "system", "action": "transfer", "note": f"{len(d['gpu_ids'])} GPU(s) now owned by the buyer"})
+    _save_deal(d)
+    STORE.audit(user["id"], f"deal_{body.action}", deal=did, status=d["status"])
+    return _deal_out(_deal_row(did), user)
+
+
+# ---------------- owner: renters and per-GPU usage ----------------
+
+@app.get("/api/owner/renters")
+def owner_renters(user=Depends(need_owner)):
+    rows = STORE.q("SELECT * FROM rentals WHERE owner_ref=? ORDER BY created DESC", (user["owner_ref"],))
+    by: dict[int, dict] = {}
+    for r in rows:
+        o = _rental_out(r, user)
+        e = by.setdefault(r["renter_id"], {"renter": o["renter"], "rentals": [], "gpus": set(), "income": 0.0,
+                                            "hours": 0.0, "open_incidents": 0, "late_incidents": 0})
+        e["rentals"].append(o)
+        e["gpus"].update(o["gpu_ids"])
+        e["income"] += o["usage"]["cost_so_far"] if o["state"] != "awaiting_sla" else 0
+        e["hours"] += o["usage"]["hours_used"] * len(o["gpu_ids"])
+        e["open_incidents"] += sum(i["status"] != "resolved" for i in o["incidents"])
+        e["late_incidents"] += sum(i["late"] for i in o["incidents"])
+    return [{**e, "gpus": sorted(e["gpus"]), "income": round(e["income"], 2), "gpu_hours": round(e["hours"], 2),
+             "active": sum(x["state"] == "active" for x in e["rentals"])} for e in by.values()]
 
 
 # ---------------- network rules: two tiers ----------------
@@ -487,13 +975,20 @@ def _own(gid: str, user: dict) -> dict:
 
 
 @app.get("/api/owner/gpus")
-def owner_gpus(user=Depends(need("owner", "admin"))):
+def owner_gpus(user=Depends(need_owner)):
     out = []
+    busy = busy_gpus()
     for r in ROWS:
         if r["owner"] != user["owner_ref"]:
             continue
-        n = STORE.q("SELECT COUNT(*) n, COALESCE(SUM(total),0) s FROM rentals WHERE gpu_id=?", (r["id"],), one=True)
-        out.append(_public_row(r, "rent") | {"rentals": n["n"], "rental_income": round(n["s"], 2)})
+        hist = [x for x in STORE.q("SELECT id, gpu_ids, status, renter_id, total FROM rentals WHERE owner_ref=?", (user["owner_ref"],))
+                if r["id"] in json.loads(x["gpu_ids"])]
+        cur = next((x for x in hist if x["status"] in ACTIVE_RENTAL), None)
+        cu = STORE.get_user(cur["renter_id"]) if cur else None
+        out.append(_public_row(r, "rent") | {
+            "rentals": len(hist), "rental_income": round(sum(x["total"] / max(1, len(json.loads(x["gpu_ids"]))) for x in hist if x["status"] != "awaiting_sla"), 2),
+            "current": {"rental": cur["id"], "renter": cu["username"] if cu else "?", "state": cur["status"]} if cur else None,
+            "busy": busy.get(r["id"]), "cluster": (GPUS[r["id"]]["gpu"].get("cluster") or {}).get("id")})
     return {"owner": user["owner_ref"], "gpus": out}
 
 
@@ -503,7 +998,7 @@ class OwnerPolicyIn(BaseModel):
 
 
 @app.get("/api/owner/gpus/{gid}/policy")
-def get_owner_policy(gid: str, user=Depends(need("owner", "admin"))):
+def get_owner_policy(gid: str, user=Depends(need_owner)):
     _own(gid, user)
     row = _policy_row(gid)
     changes = STORE.q("SELECT time,party,text,result FROM rule_changes WHERE gpu_id=? ORDER BY time DESC LIMIT 50", (gid,))
@@ -513,7 +1008,7 @@ def get_owner_policy(gid: str, user=Depends(need("owner", "admin"))):
 
 
 @app.post("/api/owner/gpus/{gid}/policy")
-def set_owner_policy(gid: str, body: OwnerPolicyIn, user=Depends(need("owner"))):
+def set_owner_policy(gid: str, body: OwnerPolicyIn, user=Depends(need_owner)):
     """Owner tier: security rules (plain English, parsed) and the renter scope (form, no model call)."""
     _own(gid, user)
     row = _policy_row(gid)
@@ -580,7 +1075,7 @@ def ingest_format_list():
 
 
 @app.post("/api/owner/agents")
-def enroll(body: EnrollIn, user=Depends(need("owner"))):
+def enroll(body: EnrollIn, user=Depends(need_owner)):
     if not body.attest:
         raise HTTPException(422, "Confirm that you own this machine and may share its telemetry.")
     if body.sla_id not in SLAS:
@@ -603,7 +1098,7 @@ def enroll(body: EnrollIn, user=Depends(need("owner"))):
 
 
 @app.get("/api/owner/agents")
-def list_agents(user=Depends(need("owner", "admin"))):
+def list_agents(user=Depends(need_owner)):
     rows = STORE.q("SELECT * FROM agents WHERE owner_ref=? ORDER BY created DESC", (user["owner_ref"],))
     return [_agent_out(a) for a in rows]
 
@@ -644,7 +1139,7 @@ class BatchFileIn(BaseModel):
 
 
 @app.post("/api/owner/agents/{aid}/batches")
-def upload_batches(aid: str, body: BatchFileIn, user=Depends(need("owner"))):
+def upload_batches(aid: str, body: BatchFileIn, user=Depends(need_owner)):
     """Signed batches only. The whole file is rejected if any batch fails, so nothing partial is listed."""
     a = _agent(aid, user)
     lines = [l for l in body.text.splitlines() if l.strip()]
@@ -669,7 +1164,7 @@ def upload_batches(aid: str, body: BatchFileIn, user=Depends(need("owner"))):
 
 
 @app.post("/api/owner/agents/{aid}/challenge")
-def new_challenge(aid: str, user=Depends(need("owner"))):
+def new_challenge(aid: str, user=Depends(need_owner)):
     _agent(aid, user)
     STORE.audit(user["id"], "challenge_issued", agent=aid)
     return issue_challenge(aid, DATA)
@@ -680,7 +1175,7 @@ class ChallengeResultIn(BaseModel):
 
 
 @app.post("/api/owner/agents/{aid}/challenge-result")
-def challenge_result(aid: str, body: ChallengeResultIn, user=Depends(need("owner"))):
+def challenge_result(aid: str, body: ChallengeResultIn, user=Depends(need_owner)):
     a = _agent(aid, user)
     gids = json.loads(a["gpu_ids"])
     if not gids or gids[0] not in GPUS:
@@ -696,7 +1191,7 @@ def challenge_result(aid: str, body: ChallengeResultIn, user=Depends(need("owner
 
 
 @app.post("/api/owner/gpus/{gid}/check")
-def health_check(gid: str, user=Depends(need("owner"))):
+def health_check(gid: str, user=Depends(need_owner)):
     """One health check on demand (Ember only when live mode is on)."""
     x = _own(gid, user)
     try:
@@ -712,7 +1207,7 @@ def health_check(gid: str, user=Depends(need("owner"))):
 
 @app.get("/api/owner/earnings")
 def earnings(gid: str, months: int = 12, utilization: float = 0.6, kwh_price: float = 0.14,
-             fee_pct: float = 10.0, user=Depends(need("owner", "admin"))):
+             fee_pct: float = 10.0, user=Depends(need_owner)):
     x = _own(gid, user)
     rep = x["report"]
     return project(x["gpu"], x["series"]["rent"][-1], x["series"]["buy"][-1],
@@ -763,7 +1258,7 @@ class TermsIn(BaseModel):
 
 
 @app.post("/api/slas/{sid}/terms")
-def edit_terms(sid: str, body: TermsIn, user=Depends(need("owner", "renter"))):
+def edit_terms(sid: str, body: TermsIn, user=Depends(need())):
     s = _sla(sid, user)
     if s["status"] == "active":
         raise HTTPException(409, "This SLA is signed by both sides and locked. Start a new rental to change it.")
@@ -784,24 +1279,27 @@ class SignIn(BaseModel):
 
 
 @app.post("/api/slas/{sid}/sign")
-def sign(sid: str, body: SignIn, user=Depends(need("owner", "renter"))):
+def sign(sid: str, body: SignIn, user=Depends(need())):
     s = _sla(sid, user)
     if not body.agree:
         raise HTTPException(422, "Tick the box to agree to these terms.")
     if body.terms_hash != s["terms_hash"]:
         raise HTTPException(409, "The terms changed since you loaded them. Reload and read them again.")
-    col = "owner_signed" if user["role"] == "owner" else "renter_signed"
-    if user["role"] == "owner" and s["owner_ref"] != user["owner_ref"]:
-        raise HTTPException(403, "Only this GPU's owner can sign as owner.")
-    if user["role"] == "renter" and s["renter_id"] != user["id"]:
-        raise HTTPException(403, "Only this rental's renter can sign as renter.")
+    if user["owner_ref"] and s["owner_ref"] == user["owner_ref"]:
+        col = "owner_signed"
+    elif s["renter_id"] == user["id"]:
+        col = "renter_signed"
+    else:
+        raise HTTPException(403, "Only the owner or renter of this rental can sign.")
     STORE.q(f"UPDATE slas SET {col}=? WHERE id=?", (time.time(), sid))
     s = _sla(sid, user)
     if s["owner_signed"] and s["renter_signed"]:
         STORE.q("UPDATE slas SET status='active' WHERE id=?", (sid,))
+        # Both signed: the rental starts and the renter gets access.
+        STORE.q("UPDATE rentals SET status='active', activated=? WHERE id=? AND status='awaiting_sla'", (time.time(), s["rental_id"]))
     elif s["status"] == "draft":
         STORE.q("UPDATE slas SET status='proposed' WHERE id=?", (sid,))
-    STORE.audit(user["id"], "sla_sign", sla=sid, hash=body.terms_hash, as_=user["role"])
+    STORE.audit(user["id"], "sla_sign", sla=sid, hash=body.terms_hash, as_=col.split("_")[0])
     return _sla_out(_sla(sid, user))
 
 

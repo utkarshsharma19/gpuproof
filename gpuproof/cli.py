@@ -30,6 +30,7 @@ def main(argv=None):
     g = sub.add_parser("generate", help="make the synthetic fleet")
     g.add_argument("-n", type=int, default=2000)
     g.add_argument("--seed", type=int, default=7)
+    g.add_argument("--clusters", type=int, default=10)
     s = sub.add_parser("scan", help="analyze GPUs with Ember (resumable)")
     s.add_argument("--limit", type=int)
     s.add_argument("--workers", type=int, default=4)
@@ -47,8 +48,13 @@ def main(argv=None):
     a = p.parse_args(argv)
 
     if a.cmd == "generate":
+        from .clusters import generate_clusters
         fleet = generate(a.n, a.seed)
+        clusters, cgpus = generate_clusters(a.clusters, a.seed + 4)
+        fleet += cgpus
         write_fleet(FLEET, fleet)
+        write_fleet(DATA / "clusters.jsonl", clusters)
+        print(f"wrote {len(clusters)} synthetic clusters ({len(cgpus)} GPUs) to {DATA / 'clusters.jsonl'}")
         from collections import Counter
         mix = Counter(f"{x['truth']['fault']}/{x['truth']['verdict']}" for x in fleet)
         print(f"wrote {len(fleet)} synthetic GPUs to {FLEET} (seed {a.seed})")
