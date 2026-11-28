@@ -163,6 +163,9 @@ def test_owner_must_use_signed_agent(srv):
     assert chk["signed"] and chk["consistent"] and not chk["report"] and not chk["access"]
     # health check + earnings on the verified GPU
     assert owner.post(f"/api/owner/gpus/{gid}/check", headers=H).status_code == 200
+    assert owner.get("/api/listings?min_level=3").json()["rows"] == []      # no ownership statement yet
+    assert owner.post(f"/api/owner/agents/{aid}/ownership", json={"basis": "own"}, headers=H).status_code == 422   # must tick the box
+    assert owner.post(f"/api/owner/agents/{aid}/ownership", json={"basis": "own", "confirm": True}, headers=H).status_code == 200
     rows = owner.get("/api/listings?min_level=3").json()["rows"]
     assert [x["id"] for x in rows] == [gid]
     # listed for sale, but renting needs the access agent online
@@ -197,6 +200,7 @@ def test_attestation_endpoints_and_level4(srv, tmp_path):
                       payload=csv_rows(T0, 30), live=True, created="2026-11-28T12:00:00+00:00", utc_offset=0)
     up = owner.post(f"/api/owner/agents/{aid}/batches", json={"text": json.dumps(b)}, headers=H).json()
     gid = up["gpus"][0]["id"]
+    assert owner.post(f"/api/owner/agents/{aid}/ownership", json={"basis": "own", "confirm": True}, headers=H).status_code == 200
     assert owner.post(f"/api/owner/gpus/{gid}/check", headers=H).status_code == 200
     assert up["gpus"][0]["level"] == 2
     amd, nv = FakeAmd(tmp_path), FakeNvidia()
@@ -289,6 +293,7 @@ def test_agent_serve_assignments_signed(srv):
     assert owner.post(f"/api/owner/gpus/{gid}/check", headers=H).status_code == 200
     signed0 = ak.sign({"agent_id": aid, "ts": int(time.time()), "nonce": __import__("os").urandom(12).hex()}, priv)
     TC(server.app).post(f"/api/agents/{aid}/assignments", json=signed0, headers=H)     # access agent comes online
+    assert owner.post(f"/api/owner/agents/{aid}/ownership", json={"basis": "own", "confirm": True}, headers=H).status_code == 200
     assert all(c["ok"] for c in renter.get(f"/api/gpus/{gid}").json()["listing_checks"]), renter.get(f"/api/gpus/{gid}").json()["listing_checks"]
     assert gid in [r["id"] for r in renter.get("/api/listings").json()["rows"]]
     rid = renter.post(f"/api/gpus/{gid}/rent", json={"hours": 2}, headers=H).json()["id"]
@@ -438,3 +443,24 @@ def test_monitoring_alerts(srv, monkeypatch):
     server.monitor_tick()
     rules = {a["rule"] for a in owner.get("/api/alerts").json()["alerts"]}
     assert "silent" in rules or not server.is_listed(gid)
+
+
+def test_ownership_statement_and_hosted_notebooks(srv):
+    """A GPU that passes every technical check is still not listed until the owner confirms they may rent or sell it.
+    Hosted notebooks (Colab, Kaggle) can only ever be test machines."""
+    import os, time
+    from gpuproof import agentkit as ak
+    server, TC, _ = srv
+    server.STORE.create_user("own3", "owner-pass-333", "owner")
+    owner = login(srv, "own3", "owner-pass-333")
+    priv, pub = ak.new_keypair()
+    aid = owner.post("/api/owner/agents", headers=H, json={"public_key": pub, "label": "colab", "age_months": 3, "power_on_hours": 900,
+        "sla_id": "STD-24", "buy_usd": 900, "rent_per_hr": 0.3, "region": "tx", "attest": True}).json()["agent_id"]
+    caps = ak.sign({"capabilities": {"hosted_notebook": "Google Colab", "gpus": ["Tesla T4"], "gpu_cc_capable": False},
+                    "agent_id": aid, "ts": int(time.time()), "nonce": os.urandom(12).hex()}, priv)
+    assert TC(server.app).post(f"/api/agents/{aid}/capabilities", json=caps, headers=H).status_code == 200
+    r = owner.post(f"/api/owner/agents/{aid}/ownership", json={"basis": "own", "confirm": True}, headers=H)
+    assert r.status_code == 409 and "Google Colab" in r.json()["detail"]
+    r = owner.post(f"/api/owner/agents/{aid}/ownership", json={"basis": "test"}, headers=H).json()
+    assert r["basis"] == "test" and r["listed"] == []
+    assert owner.get("/api/owner/agents").json()[0]["meta"]["ownership"]["basis"] == "test"

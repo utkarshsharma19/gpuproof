@@ -309,7 +309,9 @@ function AgentCard({ a, onChange }: { a: Agent; onChange: () => void }) {
   const attUp = useAction(async (f: File) => { setAtt(await api<AttestResult>(`/api/owner/agents/${a.agent_id}/attest`, { bundle: JSON.parse(await f.text()) })); onChange(); });
   const v = a.verification;
   return (
-    <Card title={<span className="row" style={{ gap: 10 }}>{a.label}<LevelBadge level={a.level} /></span>} right={<span className="mono faint small">{a.agent_id}</span>}>
+    <Card title={<span className="row" style={{ gap: 10 }}>{a.label}<LevelBadge level={a.level} />
+      {(a.meta.ownership as { basis?: string } | undefined)?.basis === "test" && <span className="badge info">test machine</span>}</span>} right={<span className="mono faint small">{a.agent_id}</span>}>
+      <OwnershipBox a={a} onChange={onChange} />
       <div className="stack" style={{ gap: 14 }}>
         <div className="small muted">{a.batches} signed batches · {a.gpu_ids.length} GPU{a.gpu_ids.length === 1 ? "" : "s"} listed{v ? ` · data from ${new Date(v.first).toLocaleString()} to ${new Date(v.last).toLocaleString()}` : ""}</div>
         <div className="row">
@@ -467,6 +469,42 @@ export function ListingStatus({ checks }: { checks: ListingCheck[] }) {
           <span className="dot">{c.ok ? "✓" : ""}</span>
           <div><div><b>{c.label}</b>{c.needed_for === "rent" && <span className="faint"> · needed to rent</span>}</div><div className="small muted">{c.detail}</div></div>
         </li>))}</ol>
+    </div>
+  );
+}
+
+
+const OWN_OPTIONS = [
+  ["own", "I own this machine", "I own this machine and its GPUs, and I am allowed to rent them out or sell them."],
+  ["lease_allows", "I lease it, and my lease allows renting it out", "I lease this machine, and my lease or provider terms allow me to rent it out to others."],
+  ["test", "Test machine only", "This is a test machine. It must not be rented or sold. (Use this for Colab, Kaggle, or any machine you do not control.)"],
+] as const;
+
+function OwnershipBox({ a, onChange }: { a: Agent; onChange: () => void }) {
+  const cur = (a.meta.ownership as { basis?: string; time?: number } | undefined) ?? {};
+  const hosted = (a.capabilities as { hosted_notebook?: string } | null)?.hosted_notebook;
+  const [basis, setBasis] = useState<string>(cur.basis ?? (hosted ? "test" : ""));
+  const [ok, setOk] = useState(false);
+  const save = useAction(async () => { await api(`/api/owner/agents/${a.agent_id}/ownership`, { basis, confirm: ok }); onChange(); });
+  const [edit, setEdit] = useState(!cur.basis);
+  if (!edit) {
+    const o = OWN_OPTIONS.find(x => x[0] === cur.basis);
+    return <Callout tone={cur.basis === "test" ? "info" : "good"}><b>{o?.[1]}.</b> {cur.basis === "test" ? "Verified, but not listed: nobody can rent or buy it." : "Statement recorded."}{" "}
+      <button className="linkbtn" onClick={() => setEdit(true)}>Change</button></Callout>;
+  }
+  return (
+    <div className="stack" style={{ gap: 8, marginBottom: 6 }}>
+      <div className="section-title" style={{ margin: 0 }}>Can this machine be rented or sold?</div>
+      {hosted && <Callout tone="warn">The agent reports this runs in <b>{hosted}</b>. Hosted notebooks belong to their provider, so it can only be a test machine.</Callout>}
+      <div className="stack" style={{ gap: 6 }}>{OWN_OPTIONS.map(([k, label, text]) => (
+        <label key={k} className="check" style={{ alignItems: "flex-start", opacity: hosted && k !== "test" ? 0.45 : 1 }}>
+          <input type="radio" name={`own-${a.agent_id}`} checked={basis === k} disabled={!!hosted && k !== "test"} onChange={() => setBasis(k)} />
+          <span><b>{label}</b><div className="small muted">{text}</div></span>
+        </label>))}</div>
+      {basis && basis !== "test" && <label className="check"><input type="checkbox" checked={ok} onChange={e => setOk(e.target.checked)} />
+        <span className="small">I confirm the statement above is true. False statements break the GPUProof terms and can end my account.</span></label>}
+      <div className="row"><button className="btn primary sm" disabled={!basis || (basis !== "test" && !ok) || save.busy} onClick={() => save.run()}>Save</button></div>
+      <ErrorText error={save.error} />
     </div>
   );
 }

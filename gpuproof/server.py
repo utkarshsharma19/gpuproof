@@ -2483,7 +2483,7 @@ class CapsIn(AgentSigned):
 @app.post("/api/agents/{aid}/capabilities")
 def agent_capabilities(aid: str, body: CapsIn):
     _verify_agent_request(aid, body.model_dump())
-    caps = {k: body.capabilities.get(k) for k in ("cpu_vendor", "host_snp", "host_tdx", "in_confidential_vm", "cvm_provider",
+    caps = {k: body.capabilities.get(k) for k in ("hosted_notebook", "cpu_vendor", "host_snp", "host_tdx", "in_confidential_vm", "cvm_provider",
                                                    "gpus", "gpu_cc_capable", "gpu_cc_mode_on", "kernel", "checked")}
     caps["gpus"] = [str(g)[:80] for g in (caps["gpus"] or [])][:16]
     STORE.q("UPDATE agents SET capabilities=? WHERE agent_id=?", (json.dumps(caps), aid))
@@ -2732,7 +2732,14 @@ def listing_checks(gid: str) -> list[dict] | None:
     rate = g["listing"].get("rent_per_hr") or 0
     def c(key, ok, label, detail, needed="list"):
         return {"key": key, "ok": bool(ok), "label": label, "detail": detail, "needed_for": needed}
+    own = json.loads(a["meta"]).get("ownership") if a else None
+    basis = (own or {}).get("basis")
+    own_ok = basis in ("own", "lease_allows")
+    own_detail = {"own": "Owner confirmed they own this machine.", "lease_allows": "Owner confirmed their lease allows renting it out.",
+                  "test": "Marked as a test machine: verified, but it cannot be rented or bought."}.get(basis,
+                  "Confirm under My GPUs > Verified agents that you own this machine or are allowed to rent it out.")
     return [
+        c("ownership", own_ok, "Owner may rent or sell this machine", own_detail),
         c("agent", a is not None, "GPUProof agent installed", "The machine was enrolled with its own signing key." if a else "Enroll the machine under My GPUs > Verified agents."),
         c("signed", lvl >= 1, "Signed live telemetry (L1)", f"{batches} signed batches received." if lvl >= 1 else "Run the agent's collect command with --push."),
         c("consistent", lvl >= 2, "Consistency checks pass (L2)", "Signals, timing and chain checks passed." if lvl >= 2 else "Collect at least 3 batches; every check must pass."),
@@ -2979,3 +2986,32 @@ def gpu_live(gid: str, user=Depends(need())):
     al = [_alert_out(x, user) for x in STORE.q("SELECT * FROM alerts WHERE gpu_id=? AND status IN ('open','acked')", (gid,))]
     return {"real": True, "points": points[-240:], "last_data": a.get("last_seen"), "access_agent": a.get("last_serve"),
             "limit_c": terms.get("max_temp_c"), "alerts": al, "rented": bool(rental)}
+
+
+class OwnershipIn(BaseModel):
+    basis: str = Field(pattern="^(own|lease_allows|test)$")
+    confirm: bool = False
+
+
+OWNERSHIP_TEXT = {
+    "own": "I own this machine and its GPUs, and I am allowed to rent them out or sell them.",
+    "lease_allows": "I lease this machine, and my lease or provider terms allow me to rent it out to others.",
+    "test": "This is a test machine. It must not be rented or sold.",
+}
+
+
+@app.post("/api/owner/agents/{aid}/ownership")
+def set_ownership(aid: str, body: OwnershipIn, user=Depends(need_owner)):
+    a = _agent(aid, user)
+    caps = json.loads(a["capabilities"]) if a.get("capabilities") else {}
+    if body.basis != "test":
+        if not body.confirm:
+            raise HTTPException(422, "Tick the box to confirm the statement.")
+        if caps.get("hosted_notebook"):
+            raise HTTPException(409, f"The agent reports this machine runs in {caps['hosted_notebook']}. Hosted notebooks belong to their "
+                                     "provider and cannot be rented or sold. It can only be a test machine.")
+    meta = json.loads(a["meta"]) | {"ownership": {"basis": body.basis, "statement": OWNERSHIP_TEXT[body.basis],
+                                                  "by": user["id"], "time": time.time()}}
+    STORE.q("UPDATE agents SET meta=? WHERE agent_id=?", (json.dumps(meta), aid))
+    STORE.audit(user["id"], "ownership_statement", agent=aid, basis=body.basis)
+    return {"basis": body.basis, "statement": OWNERSHIP_TEXT[body.basis], "listed": [g for g in json.loads(a["gpu_ids"]) if g in GPUS and is_listed(g)]}

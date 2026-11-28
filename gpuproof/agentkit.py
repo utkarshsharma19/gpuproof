@@ -543,7 +543,11 @@ def capabilities() -> dict:
             cc_on = "ON" in cc.stdout.upper()
     except (OSError, subprocess.TimeoutExpired):
         pass
-    return {"cpu_vendor": vendor, "host_snp": host_snp, "host_tdx": host_tdx, "in_confidential_vm": in_cvm,
+    hosted = next((name for name, hit in (
+        ("Google Colab", bool(os.environ.get("COLAB_RELEASE_TAG") or os.environ.get("COLAB_GPU") or Path("/opt/google/colab").exists())),
+        ("Kaggle", bool(os.environ.get("KAGGLE_KERNEL_RUN_TYPE"))),
+        ("SageMaker Studio Lab", bool(os.environ.get("SAGEMAKER_INTERNAL_IMAGE_URI")))) if hit), None)
+    return {"hosted_notebook": hosted, "cpu_vendor": vendor, "host_snp": host_snp, "host_tdx": host_tdx, "in_confidential_vm": in_cvm,
             "cvm_provider": provider, "gpus": gpus, "gpu_cc_capable": bool(gpus) and all(CC_GPU_RE.search(g) for g in gpus),
             "gpu_cc_mode_on": cc_on, "kernel": _read("/proc/sys/kernel/osrelease"), "checked": int(time.time())}
 
