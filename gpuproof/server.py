@@ -214,7 +214,7 @@ def _model_error(e: Exception):
 # ---------------- pages (React build in web/dist) ----------------
 
 DIST = WEB / "dist"
-PAGES = ["/reports", "/", "/login", "/dashboard", "/owner", "/sla", "/legal", "/admin", "/clusters", "/clusters/{x}",
+PAGES = ["/reports", "/advisor", "/", "/login", "/dashboard", "/owner", "/sla", "/legal", "/admin", "/clusters", "/clusters/{x}",
          "/rentals", "/rentals/{x}", "/deals", "/deals/{x}", "/pools", "/pools/{x}"]
 
 
@@ -2507,3 +2507,173 @@ def gpu_protection(gid: str):
     if GPUS[gid]["gpu"].get("synthetic", True):
         return {"state": "demo", "label": "Demo data", "detail": "Synthetic GPU: no real machine behind it."}
     return protection_state(_agent_of_gpu(gid))
+
+
+# ---------------- AI infrastructure advisor ----------------
+
+from .advisor import ACTIONS as ADVISOR_ACTIONS, MAX_DOC as ADVISOR_MAX_DOC, advise as advisor_advise, validate as advisor_validate
+from .readiness import METADATA_IP, RISKY_PORTS
+from .netpolicy import PUBLIC_IP, decide as np_decide
+
+
+def _advisor_facts(user: dict) -> dict:
+    gpus = [r["id"] for r in ROWS if r["owner"] == user["owner_ref"]]
+    agents = STORE.q("SELECT * FROM agents WHERE owner_ref=?", (user["owner_ref"],))
+    machines = []
+    for a in agents:
+        meta = json.loads(a["meta"])
+        machines.append({"id": a["agent_id"], "label": a["label"], "site": meta.get("site", ""), "fabric": meta.get("fabric", ""),
+                         "gpus": json.loads(a["gpu_ids"]), "protection": protection_state(a)["state"],
+                         "protection_detail": protection_state(a)["detail"],
+                         "capabilities": json.loads(a["capabilities"]) if a.get("capabilities") else None})
+    gpu_facts, open_world, meta_open, loose = [], set(), False, False
+    for gid in gpus[:200]:
+        x = GPUS[gid]; rep = x["report"]; g = x["gpu"]
+        rules = effective_policy(_owner_rules(gid), [])["rules"]
+        for p, name in RISKY_PORTS.items():
+            if np_decide(rules, {"direction": "inbound", "proto": "tcp", "port": p, "ip": PUBLIC_IP})[0] == "accept":
+                open_world.add(name)
+        if np_decide(rules, {"direction": "outbound", "proto": "tcp", "port": 80, "ip": METADATA_IP})[0] == "accept":
+            meta_open = True
+        sc = _scope(gid)
+        loose = loose or (not sc.require_specific_source) or sc.min_prefix < 16
+        gpu_facts.append({"id": gid, "model": g["model"], "real": not g.get("synthetic", True), "verdict": rep["verdict"] if rep else None,
+                          "score": rep["score"] if rep else None, "level": eff_level(g), "placement": placement(g),
+                          "max_temp": max((d["temp_max"] for d in g["days"]), default=None),
+                          "owner_rules": [r.source_text for r in _owner_rules(gid)][:6], "renter_limits": sc.model_dump()})
+    clusters = [{"id": c["id"], "name": c["name"], "gpus": sum(len(n["gpus"]) for n in c["nodes"]), "fabric": c["fabric"]}
+                for c in CLUSTERS.values() if c["owner"] == user["owner_ref"]]
+    return {"owner": user["owner_ref"], "machines": machines, "gpus": gpu_facts, "clusters": clusters,
+            "findings": {"open_to_internet": sorted(open_world), "metadata_open": meta_open, "loose_scope": loose,
+                         "gpus_total": len(gpus), "gpus_listed_in_facts": len(gpu_facts)}}
+
+
+def _advisor_session(sid: str, user: dict) -> list[dict]:
+    runs = STORE.docs("advisor", sid)
+    if not runs or runs[0]["owner"] != user["owner_ref"]:
+        raise HTTPException(404, "No such advisor session.")
+    return runs
+
+
+def _advisor_run(user: dict, sid: str, document: str, answers: list[dict]) -> dict:
+    facts = _advisor_facts(user)
+    try:
+        raw = advisor_advise(CLIENT, facts, document, answers)
+    except BudgetExceeded as e:
+        _model_error(e)
+    except LLMError as e:
+        raise HTTPException(503, str(e))
+    except Exception as e:
+        raise HTTPException(502, str(e)[:200] if isinstance(e, ValueError) else f"The AI answer could not be read: {str(e)[:120]}")
+    owned_agents = {m["id"] for m in facts["machines"]}
+    res = advisor_validate(raw, {g["id"] for g in facts["gpus"]} | {r["id"] for r in ROWS if r["owner"] == user["owner_ref"]}, owned_agents)
+    run = {"id": sid, "owner": user["owner_ref"], "time": time.time(), "document": document[:ADVISOR_MAX_DOC], "answers": answers,
+           "facts_summary": facts["findings"] | {"machines": len(facts["machines"])}, "result": res,
+           "model": "mock" if CLIENT.is_mock else getattr(CLIENT, "model", "ember")}
+    STORE.append_doc("advisor", sid, run)
+    STORE.audit(user["id"], "advisor_run", session=sid, proposals=len(res["proposals"]), questions=len(res["questions"]))
+    return run
+
+
+class AdvisorStart(BaseModel):
+    document: str = Field("", max_length=ADVISOR_MAX_DOC)
+
+
+@app.post("/api/owner/advisor")
+def advisor_start(body: AdvisorStart, user=Depends(need_owner)):
+    return _advisor_run(user, "adv-" + uuid.uuid4().hex[:8], body.document, [])
+
+
+class AdvisorAnswers(BaseModel):
+    answers: dict[str, str] = Field(max_length=10)
+
+
+@app.post("/api/owner/advisor/{sid}/answer")
+def advisor_answer(sid: str, body: AdvisorAnswers, user=Depends(need_owner)):
+    runs = _advisor_session(sid, user)
+    last = runs[-1]
+    qs = {q["id"]: q["question"] for q in last["result"]["questions"]}
+    new = [{"question": qs.get(k, k), "answer": v[:1000]} for k, v in body.answers.items() if v.strip()]
+    return _advisor_run(user, sid, last["document"], last["answers"] + new)
+
+
+@app.get("/api/owner/advisor")
+def advisor_list(user=Depends(need_owner)):
+    rows = STORE.q("SELECT key, MAX(time) t, COUNT(*) n FROM docs WHERE kind='advisor' GROUP BY key ORDER BY t DESC LIMIT 20")
+    out = []
+    for r in rows:
+        last = STORE.docs("advisor", r["key"])[-1]
+        if last["owner"] == user["owner_ref"]:
+            out.append({"id": r["key"], "time": r["t"], "runs": r["n"], "summary": last["result"]["summary"][:160]})
+    return out
+
+
+@app.get("/api/owner/advisor/{sid}")
+def advisor_get(sid: str, user=Depends(need_owner)):
+    runs = _advisor_session(sid, user)
+    applied = STORE.docs("advisor_applied", sid)
+    last = runs[-1]
+    done = {a["proposal"]: a for a in applied if a["run_time"] == last["time"]}
+    for p in last["result"]["proposals"]:
+        if p["id"] in done:
+            p["status"], p["applied"] = done[p["id"]]["status"], done[p["id"]]
+    return last | {"runs": len(runs)}
+
+
+class AdvisorApply(BaseModel):
+    proposal_id: str = Field(max_length=10)
+    action: dict | None = None      # the owner's edited version; validated again
+
+
+@app.post("/api/owner/advisor/{sid}/apply")
+def advisor_apply(sid: str, body: AdvisorApply, user=Depends(need_owner)):
+    last = _advisor_session(sid, user)[-1]
+    prop = next((p for p in last["result"]["proposals"] if p["id"] == body.proposal_id), None)
+    if not prop:
+        raise HTTPException(404, "No such proposal.")
+    raw = body.action or prop["action"]
+    model = ADVISOR_ACTIONS.get(raw.get("type"))
+    if not model or raw.get("type") != prop["action"]["type"]:
+        raise HTTPException(422, "The action type cannot be changed.")
+    try:
+        act = model(**raw)
+    except ValidationError as e:
+        raise HTTPException(422, e.errors()[0]["msg"])
+    mine = [r["id"] for r in ROWS if r["owner"] == user["owner_ref"]]
+    ids = mine if getattr(act, "gpu_ids", None) == "all" else getattr(act, "gpu_ids", None)
+    if ids is not None and not set(ids) <= set(mine):
+        raise HTTPException(403, "Those GPUs are not yours.")
+    result = ""
+    if act.type == "set_security_rules":
+        rules = parse_rules(CLIENT, "owner", act.text)
+        for gid in ids:
+            _policy_row(gid)
+            STORE.q("UPDATE gpu_policy SET owner_rules=?, owner_text=?, version=version+1, updated=? WHERE gpu_id=?",
+                    (json.dumps([r.model_dump() for r in rules]), act.text, time.time(), gid))
+            _log_change(gid, None, user["id"], "owner", act.text, f"{len(rules)} security rule(s) set by advisor", [r.model_dump() for r in rules])
+        result = f"{len(rules)} rule(s) on {len(ids)} GPU(s)"
+    elif act.type == "set_renter_limits":
+        sc = Scope(inbound_ports=act.inbound_ports, protocols=act.protocols, require_specific_source=act.require_specific_source,
+                   min_prefix=act.min_prefix, renter_may_change_outbound=act.renter_may_change_outbound)
+        for gid in ids:
+            _policy_row(gid)
+            STORE.q("UPDATE gpu_policy SET scope=?, version=version+1, updated=? WHERE gpu_id=?", (sc.model_dump_json(), time.time(), gid))
+            _log_change(gid, None, user["id"], "owner", "renter scope", "scope set by advisor", sc.model_dump())
+        result = f"renter limits on {len(ids)} GPU(s)"
+    elif act.type == "set_placement":
+        a = _agent(act.agent_id, user)
+        meta = json.loads(a["meta"]) | {"site": act.site, "fabric": act.fabric}
+        STORE.q("UPDATE agents SET meta=? WHERE agent_id=?", (json.dumps(meta), act.agent_id))
+        _rebuild_agent_gpus(_agent(act.agent_id, user))
+        result = f"{a['label']}: site {act.site or '-'}, fabric {act.fabric or '-'}"
+    elif act.type == "create_cluster":
+        c = create_cluster(ClusterIn(name=act.name, gpu_ids=act.gpu_ids, fabric=act.fabric, expected_busbw_gbps=act.expected_busbw_gbps,
+                                     measured_busbw_gbps=act.measured_busbw_gbps, gpus_per_node=act.gpus_per_node,
+                                     for_rent=act.for_rent, for_sale=act.for_sale), user)
+        result = f"cluster {c['id']}"
+    else:
+        result = "noted (advice only, nothing to change automatically)"
+    rec = {"proposal": prop["id"], "run_time": last["time"], "status": "applied", "result": result, "action": act.model_dump(), "time": time.time()}
+    STORE.append_doc("advisor_applied", sid, rec)
+    STORE.audit(user["id"], "advisor_apply", session=sid, proposal=prop["id"], type=act.type, result=result)
+    return rec

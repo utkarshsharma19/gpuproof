@@ -322,6 +322,7 @@ function AgentCard({ a, onChange }: { a: Agent; onChange: () => void }) {
         {v && <div><div className="section-title">Consistency checks</div><CheckList checks={v.checks} /></div>}
         <hr className="sep" style={{ margin: 0 }} />
         <div className="section-title" style={{ margin: 0 }}><Cpu size={13} />Hardware attestation (level 4)</div>
+        <ProtectionPanel p={a.protection} />
         <div className="small muted">For H100-class GPUs in NVIDIA confidential mode, inside an AMD SEV-SNP or Intel TDX confidential VM. Run
           <code className="mono"> python gpuproof_agent.py attest attest_challenge.json</code> inside the VM within 10 minutes.</div>
         {a.attestation && <Callout tone="good">Hardware-attested until {fmtTime(a.attestation.expires)}. <Link to={`/api/attestations/${a.attestation.id}`} target="_blank">Signed result</Link></Callout>}
@@ -424,5 +425,22 @@ function LedgerView() {
         </table></div>
       )}
     </Card>
+  );
+}
+
+
+const PROT_TONE = { protected: "good", capable_not_protected: "warn", not_capable: "info", unknown: "info", demo: "info" } as const;
+
+export function ProtectionPanel({ p }: { p: Agent["protection"] }) {
+  if (!p) return null;
+  return (
+    <div className="stack" style={{ gap: 8 }}>
+      <Callout tone={PROT_TONE[p.state]}><b>{p.label}.</b> {p.detail}
+        {p.state === "capable_not_protected" && " Your machine can reach level 4: turning protection on raises trust, and renters who require L4 can pick it."}
+        {p.state === "unknown" && <> Run <code className="mono">python gpuproof_agent.py capabilities --server {location.origin}</code> on the machine, or keep <code className="mono">serve</code> running (it reports every 6 hours).</>}
+      </Callout>
+      {p.guide && <ol className="small" style={{ margin: "0 0 0 18px", padding: 0 }}>{p.guide.map((g, i) => <li key={i} style={{ marginBottom: 4 }}>{g}</li>)}</ol>}
+      {p.guide && <div className="small faint">Setup script: <code className="mono">sudo bash scripts/protect.sh</code> (dry run, changes nothing) then <code className="mono">--apply</code>. Not yet tested on real confidential hardware; read each step.</div>}
+    </div>
   );
 }

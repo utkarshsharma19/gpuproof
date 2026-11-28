@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Activity, Boxes, FileBarChart, FileSignature, FlaskConical, Handshake, LayoutDashboard, LogIn, LogOut, Scale, Server, ShieldCheck, Store, Timer, Users } from "lucide-react";
+import { Activity, Boxes, Sparkles, FileBarChart, FileSignature, FlaskConical, Handshake, LayoutDashboard, LogIn, LogOut, Scale, Server, ShieldCheck, Store, Timer, Users } from "lucide-react";
 import { api, type Meta, type Spend } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -52,6 +52,7 @@ export function Shell() {
         {(user?.owner_ref || user?.role === "admin") && <>
           <div className="nav-section">Owner</div>
           {item("/owner", "My GPUs", Server)}
+          {user?.owner_ref && item("/advisor", "AI advisor", Sparkles)}
         </>}
         {user?.role === "admin" && <>
           <div className="nav-section">Admin</div>

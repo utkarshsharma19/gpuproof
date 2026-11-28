@@ -244,7 +244,9 @@ class EmberClient:
         if self.send_effort and "reasoning" in low:
             self.send_effort = False
             return True
-        if self.send_json_mode and ("response_format" in low or "json" in low):
+        # Only drop JSON mode if the provider says the setting itself is unsupported, not when the model's
+        # output failed JSON validation (that is exactly when JSON mode should stay on).
+        if self.send_json_mode and "response_format" in low and any(w in low for w in ("not supported", "unsupported", "unknown", "unrecognized")):
             self.send_json_mode = False
             return True
         return False

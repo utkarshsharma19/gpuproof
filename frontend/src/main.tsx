@@ -18,6 +18,7 @@ import { RentalPage, RentalsList } from "./pages/Rental";
 import { DealPage, DealsList } from "./pages/Deals";
 import { PoolList, PoolNew, PoolPage } from "./pages/Pools";
 import Reports from "./pages/Reports";
+import Advisor from "./pages/Advisor";
 
 function RequireRole({ roles, owner, children }: { roles?: Role[]; owner?: boolean; children: ReactNode }) {
   const { user, loading } = useAuth();
@@ -43,6 +44,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="/rentals" element={<RequireRole><RentalsList /></RequireRole>} />
             <Route path="/rentals/:id" element={<RequireRole><RentalPage /></RequireRole>} />
             <Route path="/reports" element={<Reports />} />
+            <Route path="/advisor" element={<Advisor />} />
             <Route path="/pools" element={<PoolList />} />
             <Route path="/pools/new" element={<RequireRole owner><PoolNew /></RequireRole>} />
             <Route path="/pools/:id" element={<PoolPage />} />

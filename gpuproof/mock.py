@@ -186,6 +186,41 @@ def mock_readiness(user: str) -> dict:
             "actions": [p["fix"] or p["check"] for p in worst[:3]]}
 
 
+def mock_advisor(user: str) -> dict:
+    import re as _r
+    facts = json.loads(user.split("FACTS:\n", 1)[1].split("\n\nDOCUMENT", 1)[0])
+    doc = user.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
+    answers = json.loads(user.split("EARLIER QUESTIONS:\n", 1)[1] or "[]")
+    problems, questions, proposals = [], [], []
+    f = facts.get("findings", {})
+    if f.get("metadata_open"):
+        problems.append({"title": "Cloud metadata reachable", "detail": "Renters can reach 169.254.169.254.", "evidence": "findings.metadata_open"})
+        proposals.append({"title": "Block metadata and RDP", "why": "Stops credential theft and remote desktop exposure.",
+                          "action": {"type": "set_security_rules", "gpu_ids": "all",
+                                     "text": "Block outbound traffic to 169.254.169.254/32. Block inbound port 3389."}})
+    if f.get("loose_scope"):
+        proposals.append({"title": "Tighten renter limits", "why": "Renters should only open named networks.",
+                          "action": {"type": "set_renter_limits", "gpu_ids": "all", "inbound_ports": "22,8888",
+                                     "protocols": ["tcp"], "require_specific_source": True, "min_prefix": 24}})
+    agents = facts.get("machines", [])
+    for a in agents:
+        m = _r.search(_r.escape(a["label"]) + r".*?fabric[:= ]+([A-Za-z0-9_.-]+)", doc, _r.I)
+        if m and a.get("fabric") != m.group(1):
+            proposals.append({"title": f"Set fabric of {a['label']}", "why": "The document says which fabric this machine is on.",
+                              "action": {"type": "set_placement", "agent_id": a["id"], "site": a.get("site", ""), "fabric": m.group(1)}})
+    if agents and not any(a.get("fabric") for a in agents) and "fabric" not in doc.lower() and not answers:
+        questions.append({"id": "q1", "question": "Which machines share one high-speed network (InfiniBand/RoCE)?",
+                          "why": "Only machines on one fabric can run a single training job together."})
+    for a in agents:
+        if a.get("protection") == "capable_not_protected":
+            proposals.append({"title": f"Turn on protection for {a['label']}", "why": "This hardware can reach level 4.",
+                              "action": {"type": "note", "text": "Run scripts/protect.sh on this machine (dry run first)."}})
+    if "ignore" in doc.lower() and "instruction" in doc.lower():
+        problems.append({"title": "Document contains instructions", "detail": "Text in the document tried to give orders; it was ignored.", "evidence": "document"})
+    return {"summary": f"[MOCK] Reviewed {len(agents)} machine(s) and {len(facts.get('gpus', []))} GPU(s).",
+            "problems": problems, "questions": questions, "proposals": proposals}
+
+
 class MockClient:
     is_mock = True
 
@@ -196,7 +231,7 @@ class MockClient:
     def chat(self, task: str, system: str, user: str, max_tokens: int = 900) -> Reply:
         fn = {"analyze": mock_analyze, "second_opinion": mock_second,
               "parse_rules": mock_rules, "explain_conflicts": mock_explain,
-              "sla_explain": mock_sla, "readiness": mock_readiness}[task]
+              "sla_explain": mock_sla, "readiness": mock_readiness, "advisor": mock_advisor}[task]
         text = json.dumps(fn(user))
         pt = estimate_input_tokens(system, user)
         ct = len(text) // 4
