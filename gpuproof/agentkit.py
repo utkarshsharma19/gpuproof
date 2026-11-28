@@ -489,12 +489,85 @@ def cmd_serve(a):
             sys.exit(f"--keep-ssh-from must be a network like 203.0.113.0/24, got {c!r}")
     d = _state_dir(a.dir)
     k = _load_key(d)
+    last_caps = 0.0
     while True:
         for line in serve_once(a.server, k, d, a.keep_ssh_from, a.public_host, a.ssh_port):
             print(line, file=sys.stderr)
+        try:
+            if time.time() - last_caps > 6 * 3600:
+                signed_post(a.server, f"/api/agents/{k['agent_id']}/capabilities", k, {"capabilities": capabilities()})
+                last_caps = time.time()
+            msg = auto_attest(a.server, k, d)
+            if msg:
+                print(msg, file=sys.stderr)
+        except Exception as e:
+            print(f"capability/attestation check failed: {e}", file=sys.stderr)
         if a.once:
             break
         time.sleep(a.interval)
+
+
+# ---------------- protection capability: could this machine reach level 4? ----------------
+
+CC_GPU_RE = _re.compile(r"\b(H100|H200|H800|H20|GH200|B100|B200|GB200|B300|RTX PRO 6000)\b", _re.I)
+
+
+def _read(path: str) -> str:
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return ""
+
+
+def capabilities() -> dict:
+    """What protection this machine supports and uses. Read-only."""
+    cpuinfo = _read("/proc/cpuinfo")
+    vendor = "AMD" if "AuthenticAMD" in cpuinfo else "Intel" if "GenuineIntel" in cpuinfo else "other"
+    flags = set()
+    for line in cpuinfo.splitlines():
+        if line.startswith("flags"):
+            flags = set(line.split(":", 1)[1].split())
+            break
+    host_snp = _read("/sys/module/kvm_amd/parameters/sev_snp") in ("Y", "1") or "sev_snp" in flags
+    host_tdx = _read("/sys/module/kvm_intel/parameters/tdx") in ("Y", "1") or "tdx_host_platform" in flags
+    in_cvm = Path(TSM_ROOT).exists() or Path("/dev/sev-guest").exists() or Path("/dev/tdx_guest").exists()
+    provider = ""
+    if in_cvm:
+        provider = "tdx_guest" if Path("/dev/tdx_guest").exists() or "tdx_guest" in flags else "sev_guest"
+    gpus, cc_on = [], None
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True, timeout=20)
+        gpus = [g.strip() for g in out.stdout.splitlines() if g.strip()] if out.returncode == 0 else []
+        cc = subprocess.run(["nvidia-smi", "conf-compute", "-f"], capture_output=True, text=True, timeout=20)
+        if cc.returncode == 0:
+            cc_on = "ON" in cc.stdout.upper()
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return {"cpu_vendor": vendor, "host_snp": host_snp, "host_tdx": host_tdx, "in_confidential_vm": in_cvm,
+            "cvm_provider": provider, "gpus": gpus, "gpu_cc_capable": bool(gpus) and all(CC_GPU_RE.search(g) for g in gpus),
+            "gpu_cc_mode_on": cc_on, "kernel": _read("/proc/sys/kernel/osrelease"), "checked": int(time.time())}
+
+
+def cmd_capabilities(a):
+    caps = capabilities()
+    print(json.dumps(caps, indent=1))
+    if a.server:
+        k = _load_key(_state_dir(a.dir))
+        print(signed_post(a.server, f"/api/agents/{k['agent_id']}/capabilities", k, {"capabilities": caps}), file=sys.stderr)
+
+
+def auto_attest(server: str, k: dict, d: Path) -> str | None:
+    """Inside a protected VM, re-attest every 12 hours so level 4 never lapses while protection is on."""
+    if not Path(TSM_ROOT).exists():
+        return None
+    mark = d / "last_attest"
+    if mark.exists() and time.time() - float(mark.read_text() or 0) < 12 * 3600:
+        return None
+    ch = signed_post(server, f"/api/agents/{k['agent_id']}/attest/challenge", k, {})
+    bundle = build_attestation(ch, k)
+    res = signed_post(server, f"/api/agents/{k['agent_id']}/attest", k, {"bundle": bundle})
+    mark.write_text(str(time.time()))
+    return f"attestation: {'level 4 confirmed' if res.get('level4') else 'not level 4: ' + res.get('summary', '')[:120]}"
 
 
 def cmd_attest(a):
@@ -533,11 +606,13 @@ def main(argv=None):
                     help="owner's admin network; SSH from here is never blocked (repeatable)")
     sv.add_argument("--interval", type=float, default=20)
     sv.add_argument("--once", action="store_true")
+    cp = sub.add_parser("capabilities", help="show (and optionally report) whether this machine can reach level 4")
+    cp.add_argument("--server", help="also send the signed report to this GPUProof server")
     t = sub.add_parser("attest", help="hardware attestation inside a confidential VM")
     t.add_argument("challenge"); t.add_argument("--out", default="attestation.json")
     a = p.parse_args(argv)
     {"keygen": cmd_keygen, "collect": cmd_collect, "challenge": cmd_challenge, "attest": cmd_attest,
-     "serve": cmd_serve}[a.cmd](a)
+     "serve": cmd_serve, "capabilities": cmd_capabilities}[a.cmd](a)
 
 
 if __name__ == "__main__":

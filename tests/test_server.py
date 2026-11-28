@@ -294,3 +294,30 @@ def test_agent_serve_assignments_signed(srv):
     acc = renter.get(f"/api/rentals/{rid}").json()["access"]
     assert acc["real"] and acc["ssh"] == f"ssh {a['user']}@203.0.113.5"
     assert owner.get(f"/api/rentals/{rid}").json()["access"] is None      # the owner never sees the renter's access
+
+
+def test_protection_states(srv):
+    """capable-but-not-protected vs not capable vs protected, from the agent's signed capability report."""
+    import os, time
+    from gpuproof import agentkit as ak
+    from tests.test_verify import T0, csv_rows
+    server, TC, _ = srv
+    server.STORE.create_user("own6", "owner-pass-666", "owner")
+    owner = login(srv, "own6", "owner-pass-666")
+    priv, pub = ak.new_keypair()
+    aid = owner.post("/api/owner/agents", headers=H, json={"public_key": pub, "label": "h100-box", "age_months": 3, "power_on_hours": 900,
+        "sla_id": "STD-24", "buy_usd": 20000, "rent_per_hr": 2.5, "region": "va", "attest": True}).json()["agent_id"]
+    b1 = ak.make_batch(private_b64=priv, public_b64=pub, seq=1, prev=ak.ZERO, source="nvidia-smi-csv", payload=csv_rows(T0, 20),
+                       live=True, created="2026-11-28T12:00:00+00:00", utc_offset=0)
+    gid = TC(server.app).post(f"/api/agents/{aid}/push", json={"batches": [b1]}, headers=H).json()["gpus"][0]["id"]
+    assert TC(server.app).get(f"/api/gpus/{gid}/protection").json()["state"] == "unknown"
+    caps = lambda **c: ak.sign({"capabilities": {"cpu_vendor": "AMD", "host_snp": True, "host_tdx": False, "in_confidential_vm": False,
+        "gpus": ["NVIDIA H100 80GB HBM3"], "gpu_cc_capable": True, "gpu_cc_mode_on": False, **c},
+        "agent_id": aid, "ts": int(time.time()), "nonce": os.urandom(12).hex()}, priv)
+    st = TC(server.app).post(f"/api/agents/{aid}/capabilities", json=caps(), headers=H).json()
+    assert st["state"] == "capable_not_protected" and "GPU confidential mode is off" in st["detail"] and st["guide"]
+    assert owner.get("/api/owner/agents").json()[0]["protection"]["state"] == "capable_not_protected"
+    st = TC(server.app).post(f"/api/agents/{aid}/capabilities", json=caps(host_snp=False, gpus=["Tesla T4"], gpu_cc_capable=False), headers=H).json()
+    assert st["state"] == "not_capable" and "needs H100" in st["detail"]
+    forged = caps(); forged["capabilities"]["gpu_cc_capable"] = True; forged["capabilities"]["gpus"] = ["H200"]   # edited after signing
+    assert TC(server.app).post(f"/api/agents/{aid}/capabilities", json=forged, headers=H).status_code == 401

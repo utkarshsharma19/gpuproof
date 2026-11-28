@@ -134,6 +134,11 @@ def run_checks(f: dict) -> list[dict]:
         _c(out, "trust", "hardware-attested (level 4)", "fail" if not4 else "pass",
            f"{len(not4)} GPU(s) are not hardware-attested." if not4 else "Every GPU is hardware-attested.",
            "Choose L4 GPUs or ask the owner to attest inside a confidential VM." if not4 else "")
+    capable = [g for g in gpus if g.get("protection") == "capable_not_protected"]
+    if capable:
+        _c(out, "trust", "protection turned on where possible", "warn",
+           f"{len(capable)} GPU(s) could run fully protected (level 4) but the owner has not turned it on.",
+           "Ask the owner to enable protection, or choose GPUs that are already protected.")
     soon = [g for g in gpus if g.get("attested_until") and 0 < g["attested_until"] - now < 2 * 3600]
     if soon:
         _c(out, "trust", "attestation stays valid", "warn", f"{len(soon)} GPU(s) lose level 4 within 2 hours.", "Owner should re-attest.")

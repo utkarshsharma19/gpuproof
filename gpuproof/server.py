@@ -416,6 +416,7 @@ def gpu_detail(gid: str):
             "report": x["report"], "report_source": "ember-or-mock" if not g.get("synthetic", True) else SOURCE,
             "synthetic": g.get("synthetic", True), "not_measured": g.get("not_measured", []),
             "collected": g.get("collected"), "series": x["series"], "verification": g.get("verification"),
+            "protection": None if g.get("synthetic", True) else protection_state(_agent_of_gpu(gid)),
             "stats": {m: stats(s) for m, s in x["series"].items()},
             "renter_scope": _scope(gid).model_dump()}
 
@@ -1272,7 +1273,8 @@ def _agent_out(a: dict) -> dict:
     return {"agent_id": a["agent_id"], "label": a["label"], "created": a["created"], "batches": a["last_seq"],
             "gpu_ids": gids, "level": (eff_level(gpus[0]) if gpus else 0) or 0, "verification": ver,
             "challenge": json.loads(a["challenge"]) if a["challenge"] else None, "meta": json.loads(a["meta"]),
-            "attestation": attest.current(STORE, a["agent_id"])}
+            "attestation": attest.current(STORE, a["agent_id"]), "protection": protection_state(a),
+            "capabilities": json.loads(a["capabilities"]) if a.get("capabilities") else None}
 
 
 @app.get("/api/agent/download")
@@ -1846,7 +1848,8 @@ def _gpu_fact(gid: str, busy: dict, own_rental: str | None = None) -> dict:
             "fabric": pl["fabric"], "node": pl["node"], "max_temp": max((d["temp_max"] for d in g["days"]), default=None),
             "busy": b, "busy_is_self": bool(b and own_rental and own_rental in b),
             "second_opinion_disagrees": so.get("agree") is False,
-            "attested_until": (g.get("verification") or {}).get("attested_until")}
+            "attested_until": (g.get("verification") or {}).get("attested_until"),
+            "protection": None if g.get("synthetic", True) else protection_state(_agent_of_gpu(gid))["state"]}
 
 
 def gather_facts(kind: str, ref: str | None, intent: str, *, gpu_ids: list[str] | None = None, count: int = 8,
@@ -2413,3 +2416,94 @@ def agent_assignment_status(aid: str, rid: str, body: AgentStatus):
     STORE.q("UPDATE rentals SET access=? WHERE id=?", (json.dumps(info), rid))
     STORE.audit(None, f"access_{b['status']}", rental=rid, agent=aid)
     return {"ok": True}
+
+
+# ---------------- protection: could this machine be level 4, and is it? ----------------
+
+PROTECT_GUIDE = [
+    "Check the hardware: an H100/H200/Blackwell GPU and an AMD EPYC (Milan or newer) or Intel Xeon (Sapphire Rapids or newer) server.",
+    "In the server's BIOS/firmware, turn on SEV-SNP (AMD) or TDX (Intel), and IOMMU. Only you can do this: it is your hardware.",
+    "Turn on NVIDIA confidential-computing mode for the GPU (NVIDIA gpu-admin-tools: --set-cc-mode=on).",
+    "Run scripts/protect.sh (dry run first): it checks each step and starts GPUProof's approved protected VM with the GPU passed in.",
+    "Inside the VM, the agent attests by itself every 12 hours; your listing shows L4 while protection stays on.",
+]
+
+
+def protection_state(agent: dict | None, gpu: dict | None = None) -> dict:
+    caps = json.loads(agent["capabilities"]) if agent and agent.get("capabilities") else None
+    att = attest.current(STORE, agent["agent_id"]) if agent else None
+    if att:
+        return {"state": "protected", "label": "Protected (L4)", "until": att["expires"],
+                "detail": "Runs in a verified confidential VM next to a verified NVIDIA GPU."}
+    if not caps:
+        return {"state": "unknown", "label": "Protection unknown", "detail": "The machine has not reported what it supports yet."}
+    cpu_ok = caps.get("host_snp") or caps.get("host_tdx") or caps.get("in_confidential_vm")
+    gpu_ok = caps.get("gpu_cc_capable")
+    if cpu_ok and gpu_ok:
+        missing = []
+        if not caps.get("in_confidential_vm"):
+            missing.append("the agent is not running inside a protected VM")
+        if caps.get("gpu_cc_mode_on") is False:
+            missing.append("GPU confidential mode is off")
+        return {"state": "capable_not_protected", "label": "Capable, not protected",
+                "detail": "This hardware can reach level 4, but the owner has not turned protection on" +
+                          (f" ({'; '.join(missing)})." if missing else "."), "guide": PROTECT_GUIDE}
+    why = []
+    if not gpu_ok:
+        why.append("the GPU has no confidential-computing mode (needs H100 or newer)")
+    if not cpu_ok:
+        why.append("the CPU or BIOS does not offer SEV-SNP or TDX")
+    return {"state": "not_capable", "label": "Not capable", "detail": "Level 4 is not possible here: " + "; ".join(why) + "."}
+
+
+def _agent_of_gpu(gid: str) -> dict | None:
+    aid = ((GPUS.get(gid) or {}).get("gpu", {}).get("verification") or {}).get("agent_id")
+    return STORE.q("SELECT * FROM agents WHERE agent_id=?", (aid,), one=True) if aid else None
+
+
+class CapsIn(AgentSigned):
+    capabilities: dict
+
+
+@app.post("/api/agents/{aid}/capabilities")
+def agent_capabilities(aid: str, body: CapsIn):
+    _verify_agent_request(aid, body.model_dump())
+    caps = {k: body.capabilities.get(k) for k in ("cpu_vendor", "host_snp", "host_tdx", "in_confidential_vm", "cvm_provider",
+                                                   "gpus", "gpu_cc_capable", "gpu_cc_mode_on", "kernel", "checked")}
+    caps["gpus"] = [str(g)[:80] for g in (caps["gpus"] or [])][:16]
+    STORE.q("UPDATE agents SET capabilities=? WHERE agent_id=?", (json.dumps(caps), aid))
+    a = STORE.q("SELECT * FROM agents WHERE agent_id=?", (aid,), one=True)
+    st = protection_state(a)
+    STORE.audit(None, "agent_capabilities", agent=aid, state=st["state"])
+    return st
+
+
+@app.post("/api/agents/{aid}/attest/challenge")
+def agent_attest_challenge(aid: str, body: AgentSigned):
+    _verify_agent_request(aid, body.model_dump())
+    return attest.issue_nonce(STORE, aid)
+
+
+class AgentAttestIn(AgentSigned):
+    bundle: dict
+
+
+@app.post("/api/agents/{aid}/attest")
+def agent_attest(aid: str, body: AgentAttestIn):
+    """The agent attests by itself (every 12 h inside a protected VM). Same checks as the owner upload."""
+    a = _verify_agent_request(aid, body.model_dump())
+    if len(json.dumps(body.bundle)) > 400_000:
+        raise HTTPException(413, "Attestation bundle too large.")
+    res = attest.appraise_bundle(body.bundle, agent=a, store=STORE, data_dir=DATA, deps=ATTEST_DEPS)
+    if res["level4"]:
+        _rebuild_agent_gpus(STORE.q("SELECT * FROM agents WHERE agent_id=?", (aid,), one=True))
+    STORE.audit(None, "attest_auto", agent=aid, level4=res["level4"])
+    return {"level4": res["level4"], "summary": res["summary"], "id": res["id"]}
+
+
+@app.get("/api/gpus/{gid}/protection")
+def gpu_protection(gid: str):
+    _gpu(gid)
+    if GPUS[gid]["gpu"].get("synthetic", True):
+        return {"state": "demo", "label": "Demo data", "detail": "Synthetic GPU: no real machine behind it."}
+    return protection_state(_agent_of_gpu(gid))
