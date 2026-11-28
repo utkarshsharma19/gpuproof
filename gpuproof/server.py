@@ -31,6 +31,7 @@ from .deals import OPEN as DEAL_OPEN, DealError, apply as deal_apply, delivery_c
 from .earnings import project
 from .nettest import SandboxError, compile_nft, test_policy
 from .agentkit import ZERO, agent_id_for
+from .attest import core as attest, nvidia as attest_nvidia
 from .ingest import IngestError, build_records, formats as ingest_formats, parse_any
 from .verify import LEVEL_TEXT, consistency_checks, issue_challenge, level as verify_level, verify_chain, verify_challenge
 from .llm import ROOT, Budget, BudgetExceeded, LLMError, make_client
@@ -50,6 +51,18 @@ app = FastAPI(title="GPUProof", docs_url=None, redoc_url=None, openapi_url=None)
 BUDGET = Budget()
 CLIENT = make_client(BUDGET)
 STORE = Store(Path(os.environ.get("GPUPROOF_DB", DATA / "app.db")))
+attest.init(STORE)
+ATTEST_DEPS = attest.Deps(jwks=attest_nvidia.Jwks(), snp_cache=DATA / "attest_cache")
+
+
+def eff_level(g: dict) -> int | None:
+    """Verification level right now: level 4 lapses when its hardware attestation expires."""
+    v = g.get("verification")
+    if not v:
+        return None
+    if v.get("attested_until") and time.time() < v["attested_until"] and v.get("base_level", 0) >= 2:
+        return 4
+    return v.get("base_level", v.get("level"))
 LIMITER = LoginLimiter()
 RANK = {v: i for i, v in enumerate(VERDICTS)}
 LOCK = threading.RLock()
@@ -66,7 +79,7 @@ def _row(g: dict, rep: dict | None, series: dict) -> dict:
             "owner": g["listing"]["owner"], "age_months": g["age_months"],
             "verdict": rep["verdict"] if rep else None, "score": rep["score"] if rep else None,
             "fit_for": rep["fit_for"] if rep else [], "synthetic": g.get("synthetic", True),
-            "level": (g.get("verification") or {}).get("level"),
+            "level": eff_level(g),
             "second_opinion_disagrees": so.get("agree") is False,
             "rent": stats(series["rent"]), "buy": stats(series["buy"]),
             "spark_rent": series["rent"], "spark_buy": series["buy"]}
@@ -279,8 +292,9 @@ SORT_KEYS = {
 
 
 def _public_row(r: dict, mode: str) -> dict:
+    lvl = eff_level(GPUS[r["id"]]["gpu"]) if r["id"] in GPUS else r.get("level")
     return {k: v for k, v in r.items() if k not in ("spark_rent", "spark_buy", "rent", "buy")} | \
-        {"price": r[mode], "spark": r[f"spark_{mode}"]}
+        {"price": r[mode], "spark": r[f"spark_{mode}"], "level": lvl}
 
 
 @app.get("/api/listings")
@@ -292,7 +306,7 @@ def listings(verdict: str = "", max_risk: str = "", fit_for: str = "", model: st
     if real:
         rows = [r for r in rows if not r["synthetic"]]
     if min_level >= 0:
-        rows = [r for r in rows if (r["level"] or 0) >= min_level and not r["synthetic"]]
+        rows = [r for r in rows if (eff_level(GPUS[r["id"]]["gpu"]) or 0) >= min_level and not r["synthetic"]]
     if verdict:
         want = set(verdict.split(","))
         rows = [r for r in rows if r["verdict"] in want]
@@ -377,7 +391,7 @@ def _gpu_state(gid: str) -> dict:
     x = GPUS[gid]
     rep, g = x["report"], x["gpu"]
     return {"verdict": rep["verdict"] if rep else None, "score": rep["score"] if rep else None,
-            "level": (g.get("verification") or {}).get("level"), "synthetic": g.get("synthetic", True)}
+            "level": eff_level(g), "synthetic": g.get("synthetic", True)}
 
 
 # ---------------- clusters ----------------
@@ -1060,8 +1074,9 @@ def _agent_out(a: dict) -> dict:
     gpus = [GPUS[g]["gpu"] for g in gids if g in GPUS]
     ver = gpus[0].get("verification") if gpus else None
     return {"agent_id": a["agent_id"], "label": a["label"], "created": a["created"], "batches": a["last_seq"],
-            "gpu_ids": gids, "level": ver["level"] if ver else 0, "verification": ver,
-            "challenge": json.loads(a["challenge"]) if a["challenge"] else None, "meta": json.loads(a["meta"])}
+            "gpu_ids": gids, "level": (eff_level(gpus[0]) if gpus else 0) or 0, "verification": ver,
+            "challenge": json.loads(a["challenge"]) if a["challenge"] else None, "meta": json.loads(a["meta"]),
+            "attestation": attest.current(STORE, a["agent_id"])}
 
 
 @app.get("/api/agent/download")
@@ -1123,7 +1138,11 @@ def _rebuild_agent_gpus(a: dict) -> list[dict]:
     for g in recs:
         checks = consistency_checks(results, g["model"], batches)
         lvl = verify_level(True, all(b.get("live") for b in batches), checks, challenge)
-        g["verification"] = {"level": lvl, "text": LEVEL_TEXT[lvl], "agent_id": a["agent_id"],
+        att = attest.current(STORE, a["agent_id"])
+        g["verification"] = {"level": 4 if att and lvl >= 2 else lvl, "base_level": lvl,
+                             "attested_until": att["expires"] if att and lvl >= 2 else None,
+                             "attestation_id": att["id"] if att else None,
+                             "text": LEVEL_TEXT[4 if att and lvl >= 2 else lvl], "agent_id": a["agent_id"],
                              "batches": len(batches), "chain_ok": True, "checks": checks,
                              "challenge": challenge, "first": batches[0]["created"], "last": batches[-1]["created"]}
         _append(REAL_GPUS, g)
@@ -1189,6 +1208,63 @@ def challenge_result(aid: str, body: ChallengeResultIn, user=Depends(need_owner)
         _rebuild_agent_gpus(_agent(aid, user))
     STORE.audit(user["id"], "challenge_result", agent=aid, ok=v["ok"])
     return v
+
+
+# ---------------- hardware attestation (level 4) ----------------
+
+@app.post("/api/owner/agents/{aid}/attest/challenge")
+def attest_challenge(aid: str, user=Depends(need_owner)):
+    _agent(aid, user)
+    STORE.audit(user["id"], "attest_challenge", agent=aid)
+    return attest.issue_nonce(STORE, aid)
+
+
+class AttestIn(BaseModel):
+    bundle: dict
+
+
+@app.post("/api/owner/agents/{aid}/attest")
+def attest_upload(aid: str, body: AttestIn, user=Depends(need_owner)):
+    a = _agent(aid, user)
+    if len(json.dumps(body.bundle)) > 400_000:
+        raise HTTPException(413, "Attestation bundle too large.")
+    res = attest.appraise_bundle(body.bundle, agent=a, store=STORE, data_dir=DATA, deps=ATTEST_DEPS)
+    if res["level4"]:
+        _rebuild_agent_gpus(_agent(aid, user))
+    STORE.audit(user["id"], "attest", agent=aid, level4=res["level4"], result=res["id"])
+    return res
+
+
+@app.get("/api/attestation/public-key")
+def attest_public_key():
+    """Anyone can check a GPUProof attestation result offline with this Ed25519 key."""
+    return {"alg": "Ed25519", "public_key": attest.public_key_b64(DATA)}
+
+
+@app.get("/api/attestations/{att_id}")
+def attest_result(att_id: str):
+    row = STORE.q("SELECT body FROM attestations WHERE id=?", (att_id,), one=True)
+    if not row:
+        raise HTTPException(404, "No such attestation.")
+    return json.loads(row["body"])
+
+
+class MeasurementIn(BaseModel):
+    value: str = Field(min_length=96, max_length=800, pattern=r"^(tdx:)?[0-9a-f:]+$")
+    kind: str = Field(pattern="^(snp|tdx)$")
+    label: str = Field(min_length=3, max_length=80)
+
+
+@app.get("/api/admin/measurements")
+def list_measurements(user=Depends(need("admin"))):
+    return STORE.q("SELECT * FROM approved_measurements ORDER BY added DESC")
+
+
+@app.post("/api/admin/measurements")
+def add_measurement(body: MeasurementIn, user=Depends(need("admin"))):
+    STORE.q("INSERT OR REPLACE INTO approved_measurements VALUES(?,?,?,?,?)", (body.value, body.kind, body.label, user["id"], time.time()))
+    STORE.audit(user["id"], "measurement_approve", kind=body.kind, label=body.label)
+    return list_measurements(user)
 
 
 @app.post("/api/owner/gpus/{gid}/check")

@@ -167,3 +167,47 @@ def test_owner_must_use_signed_agent(srv):
     server.STORE.create_user("own2", "owner-pass-999", "owner")
     other = login(srv, "own2", "owner-pass-999")
     assert other.post(f"/api/owner/agents/{aid}/challenge", json={}, headers=H).status_code == 404
+
+
+def test_attestation_endpoints_and_level4(srv, tmp_path):
+    """Full L4 flow through the API with a test AMD hierarchy and test NVIDIA service."""
+    import json
+    from gpuproof import agentkit as ak
+    from gpuproof.attest import core
+    from tests.test_attest import FakeAmd, FakeNvidia
+    from tests.test_verify import T0, csv_rows
+    server, TC, _ = srv
+    server.STORE.create_user("own9", "owner-pass-999", "owner")
+    server.STORE.create_user("adm9", "admin-pass-999", "admin")
+    owner, admin = login(srv, "own9", "owner-pass-999"), login(srv, "adm9", "admin-pass-999")
+    priv, pub = ak.new_keypair()
+    meta = {"label": "h100-cvm", "age_months": 6, "power_on_hours": 2000, "sla_id": "ENT-36", "buy_usd": 20000,
+            "rent_per_hr": 2.5, "region": "va", "attest": True, "public_key": pub}
+    aid = owner.post("/api/owner/agents", json=meta, headers=H).json()["agent_id"]
+    b = ak.make_batch(private_b64=priv, public_b64=pub, seq=1, prev=ak.ZERO, source="nvidia-smi-csv",
+                      payload=csv_rows(T0, 30), live=True, created="2026-11-28T12:00:00+00:00", utc_offset=0)
+    up = owner.post(f"/api/owner/agents/{aid}/batches", json={"text": json.dumps(b)}, headers=H).json()
+    gid = up["gpus"][0]["id"]
+    assert up["gpus"][0]["level"] == 2
+    amd, nv = FakeAmd(tmp_path), FakeNvidia()
+    server.ATTEST_DEPS = core.Deps(jwks=nv.jwks(), nras=nv, snp_roots=amd.roots)
+    # owners cannot approve images; admins can
+    m = {"value": amd.measurement.hex(), "kind": "snp", "label": "GPUProof agent CVM v1"}
+    assert owner.post("/api/admin/measurements", json=m, headers=H).status_code == 403
+    assert admin.post("/api/admin/measurements", json=m, headers=H).status_code == 200
+    key = {"private": priv, "public": pub, "agent_id": aid}
+    gpu = {"arch": "HOPPER", "evidence_list": [{"evidence": "ZXY=", "certificate": "Y2VydA=="}]}
+    ch = owner.post(f"/api/owner/agents/{aid}/attest/challenge", json={}, headers=H).json()
+    bundle = ak.build_attestation(ch, key, gpu=gpu, cpu_fn=amd.cpu_fn())
+    res = owner.post(f"/api/owner/agents/{aid}/attest", json={"bundle": bundle}, headers=H).json()
+    assert res["level4"], [c for c in res["checks"] if c["status"] == "fail"]
+    assert owner.get(f"/api/gpus/{gid}").json()["verification"]["level"] == 4
+    assert [r["id"] for r in owner.get("/api/listings?min_level=4").json()["rows"]] == [gid]
+    # anyone can verify the signed result offline
+    pk = TC(server.app).get("/api/attestation/public-key").json()["public_key"]
+    assert core.verify_result(TC(server.app).get(f"/api/attestations/{res['id']}").json(), pk)
+    # replay is refused; and L4 lapses when the result expires
+    again = owner.post(f"/api/owner/agents/{aid}/attest", json={"bundle": bundle}, headers=H).json()
+    assert not again["level4"]
+    server.GPUS[gid]["gpu"]["verification"]["attested_until"] = 1
+    assert owner.get(f"/api/listings?min_level=4").json()["rows"] == []

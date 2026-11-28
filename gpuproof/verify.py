@@ -255,4 +255,5 @@ LEVEL_TEXT = {
     1: "Signed by an enrolled agent. Nothing was edited or dropped after collection.",
     2: "Signed, and the numbers pass consistency checks.",
     3: "Signed, consistent, and the GPU passed a live challenge test.",
+    4: "Hardware-attested: the agent runs in a verified confidential VM next to a verified NVIDIA GPU.",
 }
