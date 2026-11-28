@@ -36,7 +36,7 @@ from .agentkit import ZERO, agent_id_for
 from .attest import core as attest, nvidia as attest_nvidia
 from .ingest import IngestError, build_records, formats as ingest_formats, parse_any
 from .verify import LEVEL_TEXT, consistency_checks, issue_challenge, level as verify_level, verify_chain, verify_challenge
-from .llm import ROOT, Budget, BudgetExceeded, LLMError, make_client
+from .llm import ROOT, Budget, BudgetExceeded, LLMError, make_ai_client, make_client
 from .market import price_series, stats
 from .rules import (Rule, RulesParseError, Scope, check_renter_rule, effective_policy,
                     explain_conflicts, parse_rules, render_preview)
@@ -51,7 +51,7 @@ COOKIE = "gp_session"
 
 app = FastAPI(title="GPUProof", docs_url=None, redoc_url=None, openapi_url=None)
 BUDGET = Budget()
-CLIENT = make_client(BUDGET)
+CLIENT = make_ai_client(BUDGET)
 STORE = Store(Path(os.environ.get("GPUPROOF_DB", DATA / "app.db")))
 attest.init(STORE)
 ATTEST_DEPS = attest.Deps(jwks=attest_nvidia.Jwks(), snp_cache=DATA / "attest_cache")
@@ -280,7 +280,8 @@ def meta():
 def spend():
     s = BUDGET.state
     return {"spent_usd": round(s["spent_usd"], 4), "limit_usd": BUDGET.limit, "calls": s["calls"],
-            "by_task": s["by_task"], "live": not CLIENT.is_mock}
+            "by_task": s["by_task"], "live": not CLIENT.is_mock,
+            "ai_model": "mock" if CLIENT.is_mock else getattr(CLIENT, "model", "?")}
 
 
 SORT_KEYS = {

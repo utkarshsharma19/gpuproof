@@ -253,6 +253,33 @@ def live_enabled() -> bool:
     return os.environ.get("GPUPROOF_LIVE", "") == "1"
 
 
+def make_ai_client(budget: Budget | None = None):
+    """Model for the app's AI features (rules, SLA and readiness analysis), chosen by GPUPROOF_AI:
+         mock   (default) offline, free
+         groq   OpenAI's open gpt-oss-120b on Groq's free tier (COMPARE_API_KEY), for testing now
+         openai OpenAI API (OPENAI_API_KEY, OPENAI_MODEL, OPENAI_PRICE="in,cached,out" USD per 1M)
+         ember  Muse Ember, only with GPUPROOF_LIVE=1 (the final choice)
+    """
+    which = os.environ.get("GPUPROOF_AI", "mock").lower()
+    if which == "groq":
+        return make_compare_client()
+    if which == "openai":
+        key = os.environ.get("OPENAI_API_KEY", "").strip()
+        model = os.environ.get("OPENAI_MODEL", "").strip()
+        price = os.environ.get("OPENAI_PRICE", "").strip()
+        if not (key and model and price):
+            raise SystemExit("Set OPENAI_API_KEY, OPENAI_MODEL and OPENAI_PRICE (in,cached,out per 1M) in .env.")
+        b = Budget(limit_usd=float(os.environ.get("OPENAI_BUDGET_USD", "2.00")), path=TRACE_DIR / "spend_openai.json")
+        c = EmberClient(b, key, base_url="https://api.openai.com/v1", model=model,
+                        prices=tuple(float(x) for x in price.split(",")), trace_name="trace_openai.jsonl")
+        c.send_effort = False
+        return c
+    if which == "ember":
+        return make_client(budget)
+    from .mock import MockClient
+    return MockClient(budget or Budget())
+
+
 def make_client(budget: Budget | None = None, force_mock: bool = False):
     """Real Ember only if MODEL_API_KEY is set AND live mode is on; otherwise the free mock."""
     budget = budget or Budget()

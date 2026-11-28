@@ -253,4 +253,4 @@ def analyze(client, intent: str, checks: list[dict]) -> dict:
     reply = client.chat("readiness", ANALYSIS_SYSTEM, json.dumps({"intent": intent, "verdict": v, "problems": items}), 600)
     raw = parse_json(reply.text)
     acts = [str(a)[:200] for a in (raw.get("actions") or [])][:3]
-    return {"summary": str(raw.get("summary", ""))[:600], "actions": acts, "source": "mock" if client.is_mock else "ember"}
+    return {"summary": str(raw.get("summary", ""))[:600], "actions": acts, "source": "mock" if client.is_mock else getattr(client, "model", "ember")}

@@ -137,4 +137,4 @@ def explain(client, terms: Terms, g: dict, result: dict, render) -> dict:
     acts = raw.get("actions") if isinstance(raw.get("actions"), dict) else {}
     return {"summary": str(raw.get("summary", ""))[:700],
             "actions": {"owner": str(acts.get("owner", ""))[:300], "renter": str(acts.get("renter", ""))[:300]},
-            "evidence": ev, "evidence_bad": fake["evidence_bad"], "source": "mock" if client.is_mock else "ember"}
+            "evidence": ev, "evidence_bad": fake["evidence_bad"], "source": "mock" if client.is_mock else getattr(client, "model", "ember")}
