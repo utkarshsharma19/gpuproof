@@ -1,0 +1,25 @@
+# Render blueprint: New > Blueprint > pick this repo. Secrets marked sync:false are entered once in the dashboard.
+services:
+  - type: web
+    name: gpuproof
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/meta
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL          # Neon connection string
+        sync: false
+      - key: STRIPE_SECRET_KEY     # sk_test_... only
+        sync: false
+      - key: STRIPE_PUBLISHABLE_KEY
+        sync: false
+      - key: COMPARE_API_KEY       # Groq key for the free test model
+        sync: false
+      - key: GPUPROOF_AI
+        value: groq
+      - key: COMPARE_MODEL
+        value: openai/gpt-oss-20b
+      - key: GPUPROOF_SERVER_SECRET
+        generateValue: true
+      - key: GPUPROOF_RESULT_SEED
+        generateValue: true

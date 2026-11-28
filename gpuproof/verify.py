@@ -188,7 +188,7 @@ def consistency_checks(results: list[ParseResult], model: str, batches: list[dic
 def _secret(data_dir: Path) -> bytes:
     env = os.environ.get("GPUPROOF_SERVER_SECRET")
     if env:
-        return bytes.fromhex(env)
+        return hashlib.sha256(env.encode()).digest()   # any random string from the host's secret store
     f = data_dir / "server_secret"
     if not f.exists():
         f.parent.mkdir(parents=True, exist_ok=True)

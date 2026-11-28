@@ -47,6 +47,9 @@ def binding(nonce: bytes, agent_public_b64: str, gpu: dict | None) -> bytes:
 # ---------------- server signing key for results ----------------
 
 def signing_key(data_dir: Path) -> Ed25519PrivateKey:
+    seed = os.environ.get("GPUPROOF_RESULT_SEED")
+    if seed:   # hosted: a random secret from the host derives the same key on every restart
+        return Ed25519PrivateKey.from_private_bytes(hashlib.sha256(b"gpuproof-result-key" + seed.encode()).digest())
     pem = os.environ.get("GPUPROOF_RESULT_KEY_PEM")
     if pem:
         return serialization.load_pem_private_key(pem.replace("\\n", "\n").encode(), None)
