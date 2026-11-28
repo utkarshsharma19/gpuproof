@@ -42,17 +42,24 @@ def listen(spec):
 
 
 def try_one(p, timeout=1.5):
+    src = p.get("src")  # real-VM tests send from a specific source address
     try:
         if p["proto"] == "tcp":
-            with socket.create_connection((p["host"], p["port"]), timeout=timeout) as s:
-                return s.recv(8).startswith(b"ok")
+            # An opened connection is what the firewall decides. A real service (e.g. sshd on 22)
+            # may answer with its own banner instead of our "ok", so the handshake alone counts.
+            with socket.create_connection((p["host"], p["port"]), timeout=timeout,
+                                          source_address=(src, 0) if src else None):
+                return True
         if p["proto"] == "udp":
             s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(timeout)
+            if src:
+                s.bind((src, 0))
             s.sendto(b"x", (p["host"], p["port"]))
             data, _ = s.recvfrom(64)
             return data.startswith(b"ok")
         if p["proto"] == "icmp":
-            return subprocess.run(["ping", "-c", "1", "-W", "1", p["host"]], capture_output=True).returncode == 0
+            return subprocess.run(["ping", "-c", "1", "-W", "1", *(["-I", src] if src else []), p["host"]],
+                                  capture_output=True).returncode == 0
     except OSError:
         return False
     return False

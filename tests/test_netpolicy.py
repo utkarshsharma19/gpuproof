@@ -76,3 +76,19 @@ def test_real_sandbox_enforces_policy():
     bad = [p for p in r["probes"] if p["status"] != "pass"]
     assert r["mode"] == "docker" and r["ok"], bad
     assert r["total"] >= 8
+
+
+def _vms():
+    try:
+        from gpuproof.nettest_vm import vms_ready
+        return vms_ready()
+    except Exception:
+        return False
+
+
+@pytest.mark.skipif(not _vms(), reason="Multipass VMs gp-host/gp-client not running")
+def test_real_vms_enforce_policy():
+    from gpuproof.nettest_vm import run, sh, HOST
+    r = run(policy())
+    assert r["mode"] == "vm" and r["ok"], [p for p in r["probes"] if p["status"] != "pass"]
+    assert r["host_still_managed"] and "gpuproof" not in sh(HOST, "nft list tables")   # cleaned up

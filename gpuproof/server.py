@@ -779,13 +779,32 @@ def act_incident(iid: str, body: IncidentActIn, user=Depends(need_owner)):
     return _rental_out(_rental(r["id"], user), user)
 
 
+@app.get("/api/network-test/targets")
+def network_test_targets(user=Depends(need())):
+    from . import nettest, nettest_vm
+    return {"docker": nettest.docker_available(), "vm": nettest_vm.vms_ready()}
+
+
 @app.post("/api/rentals/{rid}/network-test")
-def network_test(rid: str, user=Depends(need())):
-    """Apply this rental's effective rules in a throwaway Docker sandbox and test them with real connections."""
+def network_test(rid: str, where: str = "auto", user=Depends(need())):
+    """Apply this rental's effective rules and test them with real connections:
+    where=vm     two real Ubuntu VMs (real kernel, real network, plus this server's host as an outside vantage)
+    where=docker throwaway containers; where=auto picks vm when the VMs are running, else docker."""
+    from . import nettest_vm
     r = _rental(rid, user)
     pol = effective_policy(_rental_owner_rules(r), [Rule(**x) for x in json.loads(r["renter_rules"])])
     try:
-        res = test_policy(pol["rules"])
+        if where == "vm" or (where == "auto" and nettest_vm.vms_ready()):
+            if not _VM_LOCK.acquire(blocking=False):
+                raise SandboxError("Another real-network test is running. Try again in a minute.")
+            try:
+                res = nettest_vm.run(pol["rules"])
+            except nettest_vm.VmError as e:
+                raise SandboxError(f"VM test failed: {e}")
+            finally:
+                _VM_LOCK.release()
+        else:
+            res = test_policy(pol["rules"])
         res["policy_hash"] = _policy_hash(pol["rules"])
     except SandboxError as e:
         raise HTTPException(409, str(e))
@@ -1072,6 +1091,7 @@ def clear_rules(rid: str, user=Depends(need("renter"))):
 
 
 _EXPLAINED: dict[str, list] = {}
+_VM_LOCK = threading.Lock()
 
 
 @app.get("/api/rentals/{rid}/policy")

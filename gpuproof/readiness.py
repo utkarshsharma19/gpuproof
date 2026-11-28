@@ -176,14 +176,15 @@ def run_checks(f: dict) -> list[dict]:
         t = r.get("network_test")
         if not t:
             _c(out, "network", "rules proven in sandbox", "warn", "The network rules have never been tested.", "Run the network test.")
-        elif t.get("mode") != "docker":
+        elif t.get("mode") not in ("docker", "vm"):
             _c(out, "network", "rules proven in sandbox", "warn", "Only a prediction ran (Docker was off).", "Run the test with Docker on.")
         elif not t.get("ok"):
             _c(out, "network", "rules proven in sandbox", "fail", f"{t['passed']}/{t['total']} probes behaved as expected.", "Fix the rules and test again.")
         elif t.get("policy_hash") and t["policy_hash"] != r.get("policy_hash"):
             _c(out, "network", "rules proven in sandbox", "warn", "Rules changed since the last test.", "Run the network test again.")
         else:
-            _c(out, "network", "rules proven in sandbox", "pass", f"{t['passed']}/{t['total']} probes passed with real connections.")
+            _c(out, "network", "rules proven in sandbox", "pass", f"{t['passed']}/{t['total']} probes passed with real connections"
+               + (" on real machines." if t.get("mode") == "vm" else " in the container sandbox."))
         if r.get("open_incidents"):
             _c(out, "support", "no open problems", "warn", f"{r['open_incidents']} open problem report(s)"
                + (f", {r['late_incidents']} past the response deadline" if r.get("late_incidents") else "") + ".", "Owner responds.")

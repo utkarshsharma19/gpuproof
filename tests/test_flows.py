@@ -105,7 +105,7 @@ def test_network_test_endpoint_simulated(app, monkeypatch):
     monkeypatch.setattr(server, "test_policy", server.__dict__["test_policy"].__globals__["simulate"])
     bob = login("bob", "bob-pass-123")
     rid = bob.get("/api/rentals").json()[0]["id"]
-    res = post(bob, f"/api/rentals/{rid}/network-test")
+    res = post(bob, f"/api/rentals/{rid}/network-test?where=docker")
     assert res["mode"] == "simulated" and "table inet gpuproof" in res["nftables"]
     assert "policy drop" in bob.get(f"/api/rentals/{rid}/nftables").json()["text"]
 
