@@ -6,6 +6,7 @@ import { useAuth } from "../lib/auth";
 import { useAction, useApi } from "../lib/hooks";
 import { Page } from "../components/Layout";
 import { Badge, Battery, Callout, Card, Empty, ErrorText, LevelBadge, Skeleton, Stat, StatusBadge, Steps, VerdictBadge } from "../components/ui";
+import { Readiness } from "../components/Readiness";
 import { PolicyView, RenterRules } from "../components/NetworkRules";
 
 const STEPS = ["Rented", "SLA signed", "Active", "Ended"];
@@ -74,6 +75,7 @@ export function RentalPage() {
         </Card>
       </div>
 
+      <Readiness target={{ kind: "rental", id: r.id, intent: "rent" }} title="Is this rental set up correctly?" />
       <IncidentsCard r={r} isRenter={isRenter} isOwner={isOwner} onChange={set} />
 
       <Card title={<span className="row" style={{ gap: 8 }}><Network size={16} />Network</span>}>

@@ -183,7 +183,7 @@ def _model_error(e: Exception):
 
 DIST = WEB / "dist"
 PAGES = ["/", "/login", "/dashboard", "/owner", "/sla", "/legal", "/admin", "/clusters", "/clusters/{x}",
-         "/rentals", "/rentals/{x}", "/deals", "/deals/{x}"]
+         "/rentals", "/rentals/{x}", "/deals", "/deals/{x}", "/pools", "/pools/{x}"]
 
 
 def _spa(x: str | None = None):

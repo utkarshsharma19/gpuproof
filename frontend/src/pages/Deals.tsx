@@ -5,6 +5,7 @@ import { api, fmtMoney, fmtTime, type Deal } from "../lib/api";
 import { useAction, useApi } from "../lib/hooks";
 import { Page } from "../components/Layout";
 import { Badge, Battery, Callout, Card, Empty, ErrorText, LevelBadge, Skeleton, Stat, Steps, VerdictBadge } from "../components/ui";
+import { Readiness } from "../components/Readiness";
 
 const STEPS = ["Offer", "Agreed", "Inspected", "Escrow", "Shipped", "Delivered"];
 const STEP_OF: Record<string, number> = { offered: 0, countered: 0, accepted: 1, inspected: 2, inspection_failed: 2,
@@ -89,6 +90,7 @@ export function DealPage() {
       {d.inspection && !d.inspection.ok && <Callout tone="bad"><b>Inspection found problems.</b> {d.inspection.problems.join(" ")} The buyer can still go ahead knowingly, or cancel.</Callout>}
       {d.delivery && !d.delivery.ok && <Callout tone="bad"><b>Delivery check failed:</b> {d.delivery.worse.map(w => `${w.gpu} was ${w.before}, now ${w.now ?? "unknown"}`).join("; ")}. Open a dispute; an admin decides refund or release.</Callout>}
 
+      <Readiness target={{ kind: "deal", id: d.id, intent: "buy" }} title="Is this purchase set up correctly?" />
       <div className="grid g2">
         <Card title={`GPUs · ${d.gpus.length}`} pad={false}>
           <div style={{ maxHeight: 420, overflowY: "auto" }}>

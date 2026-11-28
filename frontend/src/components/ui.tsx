@@ -79,14 +79,14 @@ export function ErrorText({ error }: { error: string | null | undefined }) {
   return error ? <div className="err small" role="alert">{error}</div> : null;
 }
 
-const LEVEL_TEXT = ["Unsigned upload", "Signed agent", "Signed + consistent", "Signed + consistent + challenge passed"];
+const LEVEL_TEXT = ["Unsigned upload", "Signed agent", "Signed + consistent", "Signed + consistent + challenge passed", "Hardware-attested (confidential VM + NVIDIA GPU)"];
 
 /** Verification level of a GPU's telemetry. Synthetic demo GPUs show "demo data". */
 export function LevelBadge({ level, synthetic }: { level: number | null | undefined; synthetic?: boolean }) {
   if (synthetic) return <span className="tag" title="Synthetic demo data, not verified">demo data</span>;
   const l = level ?? 0;
   const tone = l >= 3 ? "good" : l === 2 ? "info" : l === 1 ? "warn" : "bad";
-  return <span className={`badge ${tone}`} title={LEVEL_TEXT[l]}>Verified L{l}</span>;
+  return <span className={`badge ${tone}`} title={LEVEL_TEXT[l]}>{l === 4 ? "L4 hardware-attested" : `Verified L${l}`}</span>;
 }
 
 export function CheckList({ checks }: { checks: { check: string; status: string; detail: string }[] }) {

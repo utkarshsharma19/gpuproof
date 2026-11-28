@@ -16,6 +16,7 @@ import Legal from "./pages/Legal";
 import { ClusterList, ClusterPage } from "./pages/Clusters";
 import { RentalPage, RentalsList } from "./pages/Rental";
 import { DealPage, DealsList } from "./pages/Deals";
+import { PoolList, PoolNew, PoolPage } from "./pages/Pools";
 
 function RequireRole({ roles, owner, children }: { roles?: Role[]; owner?: boolean; children: ReactNode }) {
   const { user, loading } = useAuth();
@@ -40,6 +41,9 @@ createRoot(document.getElementById("root")!).render(
             <Route path="/clusters/:id" element={<ClusterPage />} />
             <Route path="/rentals" element={<RequireRole><RentalsList /></RequireRole>} />
             <Route path="/rentals/:id" element={<RequireRole><RentalPage /></RequireRole>} />
+            <Route path="/pools" element={<PoolList />} />
+            <Route path="/pools/new" element={<RequireRole owner><PoolNew /></RequireRole>} />
+            <Route path="/pools/:id" element={<PoolPage />} />
             <Route path="/deals" element={<RequireRole><DealsList /></RequireRole>} />
             <Route path="/deals/:id" element={<RequireRole><DealPage /></RequireRole>} />
             <Route path="/dashboard" element={<RequireRole><Dashboard /></RequireRole>} />

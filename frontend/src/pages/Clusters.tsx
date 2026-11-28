@@ -6,6 +6,7 @@ import { useAuth } from "../lib/auth";
 import { useAction, useApi } from "../lib/hooks";
 import { Page } from "../components/Layout";
 import { Battery, Callout, Card, Empty, ErrorText, Skeleton, Stat, VerdictBadge } from "../components/ui";
+import { Readiness } from "../components/Readiness";
 
 export function ClusterList() {
   const { data, error } = useApi<ClusterSummary[]>("/api/clusters");
@@ -123,6 +124,7 @@ export function ClusterPage() {
         </Card>
       </div>
 
+      <Readiness target={{ kind: "cluster", id: c.id, intent: "rent", count: Math.min(8, c.available || 8) }} title="Check before you rent or buy" />
       <Card title={`Nodes · ${r.nodes}`}>
         <div className="node-grid">
           {r.node_rows.map(n => (

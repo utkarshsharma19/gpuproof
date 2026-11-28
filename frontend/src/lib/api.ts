@@ -156,5 +156,30 @@ export interface Deal {
 export interface Agent {
   agent_id: string; label: string; created: number; batches: number; gpu_ids: string[]; level: number;
   verification: Verification | null; challenge: Verification["challenge"]; meta: Record<string, string | number>;
+  attestation: { id: string; expires: number; level4: boolean } | null;
 }
 export interface RenterRow { renter: string; rentals: RentalFull[]; gpus: string[]; income: number; gpu_hours: number; open_incidents: number; late_incidents: number; active: number }
+
+// ---------- readiness, pools, attestation, ledger ----------
+export interface ReadinessCheck { area: string; check: string; status: "pass" | "warn" | "fail"; detail: string; fix: string }
+export interface ReadinessReport {
+  target: string; intent: string; verdict: "ready" | "ready_with_warnings" | "not_ready"; checks: ReadinessCheck[];
+  analysis: { summary: string; actions: string[]; source: string }; trigger: string; time: number; allocation?: string | null; gpus: number;
+}
+export interface PoolMember { owner: string; gpus: number; signed: boolean; signed_at: number | null; healthy: number; min_level: number | null }
+export interface PoolUnit { kind: "cluster" | "fleet"; model: string; gpus: number; nodes: number; owners: string[]; fabric: string | null; avg_score: number; rate_per_hr: number }
+export interface PoolTerms { split: string; manager_fee_pct: number; exit_notice_days: number; min_level_to_join: number; breach_policy: string; sale_rule: string; governing_law: string; dispute_resolution: string }
+export interface Pool {
+  id: string; name: string; manager: string; status: "forming" | "active"; terms: PoolTerms; terms_hash: string;
+  listing: { for_rent: boolean; for_sale: boolean }; kind: "cluster" | "fleet"; gpus: number; free: number; members: PoolMember[];
+  models: string[]; sites: string[]; fabrics: string[]; units: PoolUnit[]; rate_per_gpu_hr: number | null;
+  gpu_ids: string[] | null; you_are_member: boolean; you_signed: number | null;
+}
+export interface AttestCheck { group: string; check: string; status: "pass" | "fail"; detail: string }
+export interface AttestResult {
+  id: string; agent_id: string; level4: boolean; issued: number; expires: number; nonce: string; summary: string;
+  cpu: { provider?: string; vendor?: string; product?: string; measurement?: string | null; tcb_status?: string };
+  gpu: { gpus?: { name: string; ueid: string; hwmodel: string; driver: string; vbios: string }[] }; checks: AttestCheck[]; signature: string;
+}
+export interface LedgerEntry { time: number; ref: string; amount: number; kind: string; note: string }
+export interface PlanUnit { kind: "cluster" | "fleet"; model: string; gpus: number; nodes: number; fabric: string | null; sites: string[]; avg_score: number; rate_per_hr: number; price: number; gpu_ids: string[] }

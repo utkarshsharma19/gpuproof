@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Activity, BadgeCheck, Boxes, CircleDollarSign, FileUp, HeartPulse, History, KeyRound, Lock, Server, Shield, Upload, Users, Zap } from "lucide-react";
-import { api, fmtMoney, fmtTime, type Agent, type ClusterSummary, type Earnings, type GpuDetail, type OwnerGpu, type RenterRow, type Rule, type Scope } from "../lib/api";
+import { Activity, BadgeCheck, Boxes, CircleDollarSign, Cpu, FileUp, HeartPulse, History, KeyRound, Lock, Network, Server, Shield, ShieldCheck, Upload, Users, Zap } from "lucide-react";
+import { api, fmtMoney, fmtTime, type Agent, type AttestResult, type ClusterSummary, type LedgerEntry, type PlanUnit, type Earnings, type GpuDetail, type OwnerGpu, type RenterRow, type Rule, type Scope } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useAction, useApi } from "../lib/hooks";
 import { Page } from "../components/Layout";
-import { Battery, Callout, Card, CheckList, Empty, ErrorText, LevelBadge, Skeleton, Stat, StatusBadge, VerdictBadge } from "../components/ui";
+import { Badge, Battery, Callout, Card, CheckList, Empty, ErrorText, LevelBadge, Skeleton, Stat, StatusBadge, VerdictBadge } from "../components/ui";
+import { Link } from "react-router-dom";
 import { LineChart } from "../components/charts";
 import { HealthReport, TelemetryTable } from "../components/HealthReport";
 import { scopeText } from "../components/NetworkRules";
 
 type Tab = "health" | "security" | "earnings";
 
-type View = "fleet" | "renters" | "agents" | "clusters";
+type View = "fleet" | "renters" | "agents" | "clusters" | "plan" | "ledger";
 
 export default function Owner() {
   const [params, setParams] = useSearchParams();
@@ -26,7 +27,8 @@ export default function Owner() {
 
   const income = gpus.reduce((a, g) => a + g.rental_income, 0);
   const avg = gpus.filter(g => g.score != null);
-  const views: [View, string, typeof Server][] = [["fleet", "Fleet", Server], ["renters", "Renters", Users], ["agents", "Verified agents", BadgeCheck], ["clusters", "Clusters", Boxes]];
+  const views: [View, string, typeof Server][] = [["fleet", "Fleet", Server], ["plan", "Auto-plan", Network], ["renters", "Renters", Users],
+    ["agents", "Verified agents", BadgeCheck], ["clusters", "Clusters", Boxes], ["ledger", "Earnings ledger", CircleDollarSign]];
   return (
     <Page title="My GPUs" sub={data ? `Owner account ${data.owner}` : undefined}>
       <div className="grid g4">
@@ -38,7 +40,7 @@ export default function Owner() {
       <div className="seg" style={{ alignSelf: "flex-start" }}>
         {views.map(([k, l, Icon]) => <button key={k} className={view === k ? "on" : ""} onClick={() => setParams({ view: k })}><Icon size={14} style={{ verticalAlign: -2, marginRight: 6 }} />{l}</button>)}
       </div>
-      {view === "renters" ? <RentersView /> : view === "agents" ? <AgentsView onChange={reload} /> : view === "clusters" ? <OwnerClusters gpus={gpus} onChange={reload} /> : (
+      {view === "plan" ? <PlanView /> : view === "ledger" ? <LedgerView /> : view === "renters" ? <RentersView /> : view === "agents" ? <AgentsView onChange={reload} /> : view === "clusters" ? <OwnerClusters gpus={gpus} onChange={reload} /> : (
         <div className="grid g-side">
           <Card title="Fleet" pad={false}>
             {!data ? <div className="card-b"><Skeleton /></div> : gpus.length === 0 ? <Empty icon={<Server size={26} />} title="No GPUs yet">Enroll a verified agent to list your first GPU.</Empty> :
@@ -240,7 +242,7 @@ const SLA_TIERS = [["ENT-36", "Enterprise · 36-month warranty"], ["STD-24", "St
 
 function AgentsView({ onChange }: { onChange: () => void }) {
   const { data: agents, reload } = useApi<Agent[]>("/api/owner/agents");
-  const [m, setM] = useState({ public_key: "", label: "", age_months: 12, power_on_hours: 4000, sla_id: "STD-24", buy_usd: 1500, rent_per_hr: 0.35, region: "TX", attest: false });
+  const [m, setM] = useState({ public_key: "", label: "", age_months: 12, power_on_hours: 4000, sla_id: "STD-24", buy_usd: 1500, rent_per_hr: 0.35, region: "TX", site: "", fabric: "", attest: false });
   const enroll = useAction(async () => { await api("/api/owner/agents", m); setM({ ...m, public_key: "", label: "", attest: false }); reload(); });
   const set = (k: keyof typeof m, v: string | number | boolean) => setM(x => ({ ...x, [k]: v }));
   return (
@@ -266,6 +268,9 @@ function AgentsView({ onChange }: { onChange: () => void }) {
             <label className="field"><span>Age (months)</span><input className="input num" type="number" min={0} value={m.age_months} onChange={e => set("age_months", +e.target.value)} /></label>
             <label className="field"><span>Power-on hours</span><input className="input num" type="number" min={0} value={m.power_on_hours} onChange={e => set("power_on_hours", +e.target.value)} /></label>
             <label className="field"><span>Region</span><input className="input" maxLength={8} value={m.region} onChange={e => set("region", e.target.value)} /></label>
+            <label className="field"><span>Site (data center)</span><input className="input" maxLength={60} value={m.site} onChange={e => set("site", e.target.value)} placeholder="e.g. austin-dc1" /></label>
+            <label className="field"><span>Fabric</span><input className="input" maxLength={60} value={m.fabric} onChange={e => set("fabric", e.target.value)} placeholder="e.g. ib-pod-3 (blank if none)" />
+              <span className="help">Machines with the same fabric name can run one training job together.</span></label>
             <label className="field"><span>Sale price per GPU (USD)</span><input className="input num" type="number" min={0} value={m.buy_usd} onChange={e => set("buy_usd", +e.target.value)} /></label>
             <label className="field"><span>Rent per GPU ($/hr)</span><input className="input num" type="number" min={0} step={0.01} value={m.rent_per_hr} onChange={e => set("rent_per_hr", +e.target.value)} /></label>
             <label className="field"><span>Listing SLA</span><select className="input" value={m.sla_id} onChange={e => set("sla_id", e.target.value)}>{SLA_TIERS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></label>
@@ -290,6 +295,13 @@ function AgentCard({ a, onChange }: { a: Agent; onChange: () => void }) {
     const link = document.createElement("a"); link.href = url; link.download = "challenge.json"; link.click(); URL.revokeObjectURL(url);
   });
   const answer = useAction(async (f: File) => { setChResult(await api(`/api/owner/agents/${a.agent_id}/challenge-result`, { result: JSON.parse(await f.text()) })); onChange(); });
+  const [att, setAtt] = useState<AttestResult | null>(null);
+  const download = (obj: object, name: string) => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 1)], { type: "application/json" }));
+    const link = document.createElement("a"); link.href = url; link.download = name; link.click(); URL.revokeObjectURL(url);
+  };
+  const attCh = useAction(async () => download(await api<object>(`/api/owner/agents/${a.agent_id}/attest/challenge`, {}), "attest_challenge.json"));
+  const attUp = useAction(async (f: File) => { setAtt(await api<AttestResult>(`/api/owner/agents/${a.agent_id}/attest`, { bundle: JSON.parse(await f.text()) })); onChange(); });
   const v = a.verification;
   return (
     <Card title={<span className="row" style={{ gap: 10 }}>{a.label}<LevelBadge level={a.level} /></span>} right={<span className="mono faint small">{a.agent_id}</span>}>
@@ -307,6 +319,22 @@ function AgentCard({ a, onChange }: { a: Agent; onChange: () => void }) {
         {chResult && <Callout tone={chResult.ok ? "good" : "bad"}>{chResult.ok ? "Challenge passed: level 3." : "Challenge failed."}</Callout>}
         {chResult && <CheckList checks={chResult.checks} />}
         {v && <div><div className="section-title">Consistency checks</div><CheckList checks={v.checks} /></div>}
+        <hr className="sep" style={{ margin: 0 }} />
+        <div className="section-title" style={{ margin: 0 }}><Cpu size={13} />Hardware attestation (level 4)</div>
+        <div className="small muted">For H100-class GPUs in NVIDIA confidential mode, inside an AMD SEV-SNP or Intel TDX confidential VM. Run
+          <code className="mono"> python gpuproof_agent.py attest attest_challenge.json</code> inside the VM within 10 minutes.</div>
+        {a.attestation && <Callout tone="good">Hardware-attested until {fmtTime(a.attestation.expires)}. <Link to={`/api/attestations/${a.attestation.id}`} target="_blank">Signed result</Link></Callout>}
+        <div className="row">
+          <button className="btn" disabled={attCh.busy} onClick={() => attCh.run()}><ShieldCheck size={14} />Get attestation challenge</button>
+          <label className="btn"><Upload size={14} />Upload attestation.json<input type="file" accept=".json" hidden onChange={e => e.target.files?.[0] && attUp.run(e.target.files[0])} /></label>
+        </div>
+        <ErrorText error={attCh.error || attUp.error} />
+        {att && (<>
+          <Callout tone={att.level4 ? "good" : "bad"}>{att.summary}</Callout>
+          <div className="table-wrap"><table className="tbl small"><thead><tr><th>Part</th><th>Check</th><th>Result</th><th>Detail</th></tr></thead>
+            <tbody>{att.checks.map((c, i) => <tr key={i}><td className="muted" style={{ textTransform: "uppercase" }}>{c.group}</td><td>{c.check}</td>
+              <td><Badge tone={c.status === "pass" ? "good" : "bad"}>{c.status}</Badge></td><td style={{ whiteSpace: "normal" }}>{c.detail}</td></tr>)}</tbody></table></div>
+        </>)}
         {v?.challenge && <div className="small muted">Last challenge: {v.challenge.device?.name}, {v.challenge.tflops} TFLOPS, {fmtTime(v.challenge.time)}.</div>}
       </div>
     </Card>
@@ -352,5 +380,48 @@ function OwnerClusters({ gpus, onChange }: { gpus: OwnerGpu[]; onChange: () => v
         </div>
       </Card>
     </div>
+  );
+}
+
+
+function PlanView() {
+  const [lvl, setLvl] = useState<string>("");
+  const { data } = useApi<{ gpus: number; units: PlanUnit[] }>(`/api/owner/plan${lvl ? `?min_level=${lvl}` : ""}`);
+  return (
+    <Card title={<span className="row" style={{ gap: 8 }}><Network size={16} />How your GPUs group right now</span>}
+      right={<select className="input" style={{ width: 200 }} value={lvl} onChange={e => setLvl(e.target.value)}>
+        <option value="">Any verification level</option>{[2, 3, 4].map(l => <option key={l} value={l}>Only L{l}+ GPUs</option>)}</select>}>
+      {!data ? <Skeleton /> : (
+        <div className="stack" style={{ gap: 10 }}>
+          <Callout tone="info">Whole clean nodes on one fabric become training clusters. Everything else that is healthy becomes a fleet for separate jobs, grouped by model and site. Failing, unscanned and rented GPUs are left out.</Callout>
+          {data.units.length === 0 ? <Empty title="No usable GPUs" /> : data.units.map((u, i) => (
+            <div key={i} className="issue row">
+              <Badge tone={u.kind === "cluster" ? "info" : "neutral"}>{u.kind === "cluster" ? "training cluster" : "fleet"}</Badge>
+              <div style={{ flex: 1 }}><b>{u.gpus} × {u.model}</b>
+                <div className="small faint">{u.nodes} nodes{u.fabric ? ` · fabric ${u.fabric}` : ""} · {u.sites.join(", ")} · avg health {u.avg_score}</div></div>
+              <div className="stack" style={{ gap: 2, alignItems: "flex-end" }}><span className="num">{fmtMoney(u.rate_per_hr, true)}/hr</span><span className="num small faint">{fmtMoney(u.price)} to sell</span></div>
+            </div>))}
+          <div className="small muted">To sell or rent with other owners, <Link to="/pools/new">start a pool</Link>.</div>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function LedgerView() {
+  const { data } = useApi<{ total: number; entries: LedgerEntry[] }>("/api/owner/ledger");
+  return (
+    <Card title={<span className="row" style={{ gap: 8 }}><CircleDollarSign size={16} />Earnings ledger (mock money)</span>}
+      right={data && <b className="num">{fmtMoney(data.total, true)} total</b>} pad={false}>
+      {!data ? <div className="card-b"><Skeleton /></div> : data.entries.length === 0 ? <Empty title="No earnings yet">Rentals add an entry when they end; sales when they complete.</Empty> : (
+        <div className="table-wrap"><table className="tbl">
+          <thead><tr><th>When</th><th>Kind</th><th>From</th><th>Note</th><th className="r">Amount</th></tr></thead>
+          <tbody>{data.entries.map((e, i) => (
+            <tr key={i}><td className="muted small">{fmtTime(e.time)}</td><td><span className="tag">{e.kind}</span></td>
+              <td className="mono"><Link to={e.ref.startsWith("deal") ? `/deals/${e.ref}` : `/rentals/${e.ref}`}>{e.ref}</Link></td>
+              <td className="muted small">{e.note}</td><td className="r num">{fmtMoney(e.amount, true)}</td></tr>))}</tbody>
+        </table></div>
+      )}
+    </Card>
   );
 }
