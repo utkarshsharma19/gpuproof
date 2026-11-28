@@ -16,7 +16,7 @@ def app(tmp_path_factory):
     from gpuproof.agent import scan
     from gpuproof.clusters import generate_clusters
     from gpuproof.mock import MockClient
-    importlib.reload(llm); importlib.reload(cli)
+    llm.TRACE_DIR = d / "traces"; importlib.reload(cli)
     fleet = synth.generate(40, seed=7)
     clusters, cg = generate_clusters(10, seed=11)
     synth.write_fleet(d / "fleet.jsonl", fleet + cg)

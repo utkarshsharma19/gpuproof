@@ -12,7 +12,7 @@ def srv(tmp_path_factory):
     os.environ["GPUPROOF_DB"] = str(d / "app.db")
     os.environ["GPUPROOF_TRACE_DIR"] = str(d / "traces")
     from gpuproof import cli, llm, synth
-    importlib.reload(llm)
+    llm.TRACE_DIR = d / "traces"
     importlib.reload(cli)
     fleet = synth.generate(80, seed=7)
     synth.write_fleet(d / "fleet.jsonl", fleet)
