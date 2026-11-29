@@ -11,13 +11,42 @@ from __future__ import annotations
 import hashlib
 import json
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .agent import lookup_ref, verify_evidence, warranty_months
 from .llm import parse_json
 
 
+class Clause(BaseModel):
+    key: str = Field(max_length=40)
+    title: str | None = Field(None, max_length=120)
+    params: dict[str, str | int | float] = Field(default_factory=dict)
+
+    @field_validator("key")
+    @classmethod
+    def known(cls, v):
+        from .sla_doc import CLAUSES
+        if v not in CLAUSES:
+            raise ValueError(f"unknown clause {v!r}")
+        return v
+
+    @field_validator("params")
+    @classmethod
+    def small(cls, v):
+        if len(v) > 8 or any(len(str(x)) > 600 for x in v.values()):
+            raise ValueError("clause parameters too long")
+        return v
+
+
 class Terms(BaseModel):
+    template: str = Field("", max_length=20)
+    credit_tiers: list[tuple[float, float]] = Field(default_factory=lambda: [(99.0, 10), (95.0, 25), (90.0, 50)], max_length=6)
+    downtime_unit_min: int = Field(5, ge=1, le=60)
+    claim_days: int = Field(30, ge=1, le=365)
+    replacement_hours: int = Field(24, ge=1, le=720)
+    maintenance_notice_hours: int = Field(48, ge=0, le=720)
+    maintenance_max_hours_month: int = Field(4, ge=0, le=72)
+    clauses: list[Clause] = Field(default_factory=list, max_length=12)
     uptime_pct: float = Field(99.0, ge=90, le=100)
     max_temp_c: float = Field(88, ge=60, le=105)
     max_thermal_throttle_min_per_day: int = Field(30, ge=0, le=1440)
@@ -44,17 +73,21 @@ def draft_terms(g: dict) -> Terms:
     """Auto-draft from the listing's SLA tier, so neither side starts from a blank page."""
     months = warranty_months(g["sla_text"]) or 12
     tier = g.get("sla_id", "")
-    t = Terms(warranty_months=months)
-    if tier.startswith("ENT"):
-        t.uptime_pct, t.max_temp_c, t.credit_pct_per_breach = 99.5, 90, 10
-    elif tier.startswith("STD"):
-        t.uptime_pct, t.max_temp_c, t.credit_pct_per_breach = 99.0, 88, 10
-    else:
-        t.uptime_pct, t.max_temp_c, t.credit_pct_per_breach = 98.0, 95, 5
-    return t
+    from .sla_doc import TEMPLATES
+    name = "production" if tier.startswith("ENT") else "starter"
+    return Terms(**(TEMPLATES[name]["set"] | {"template": name, "warranty_months": months}))
 
 
-def check(terms: Terms, g: dict, fabric: dict | None = None) -> dict:
+def tier_credit(terms: Terms, uptime: float) -> float:
+    """Credit for measured uptime from the tier table (highest tier whose threshold the uptime fell below)."""
+    got = 0.0
+    for below, credit in sorted(terms.credit_tiers, key=lambda x: -x[0]):
+        if uptime < below:
+            got = credit
+    return got
+
+
+def check(terms: Terms, g: dict, fabric: dict | None = None, downtime: dict | None = None) -> dict:
     """Deterministic SLA check. Each finding cites refs that lookup_ref can confirm.
     fabric: {"measured_busbw_gbps", "expected_busbw_gbps"} for GPUs in a multi-node cluster."""
     days, findings = g["days"], []
@@ -91,12 +124,24 @@ def check(terms: Terms, g: dict, fabric: dict | None = None) -> dict:
         f"PCIe link ran at x{min(d['pcie_width'] for d in days)} vs required x{terms.min_pcie_width}.",
         [f"d{(narrow or days)[0]['d']}.pcie_width"])
 
-    # Uptime is not in the telemetry. A bus drop is counted as one lost day, as a stated rule.
-    lost_days = len({e["day"] for e in drops})
-    up = round(100 * (1 - lost_days / len(days)), 2)
-    add("uptime_pct", up >= terms.uptime_pct,
-        f"Estimated uptime {up}% vs {terms.uptime_pct}% (each bus drop counted as a lost day; "
-        "real uptime needs a heartbeat monitor).", [e["id"] for e in drops[:3]], measured=False)
+    uptime_credit = 0.0
+    if downtime and downtime.get("period_min"):
+        # Measured: downtime minutes from GPUProof's alert records (agent silent, access agent offline, GPU-stopping errors).
+        unit = terms.downtime_unit_min
+        lost = sum(-(-m // unit) * unit for m in downtime["intervals_min"])       # round each interval up to whole units
+        up = round(100 * (1 - lost / downtime["period_min"]), 3)
+        uptime_credit = tier_credit(terms, up)
+        findings.append({"term": "uptime_pct", "status": "ok" if up >= terms.uptime_pct else "breach",
+                         "text": f"Measured uptime {up}% vs {terms.uptime_pct}%: {lost} min down in {downtime['period_min']} min "
+                                 f"({len(downtime['intervals_min'])} recorded outage(s)). Credit from the tier table: {uptime_credit}%.",
+                         "evidence": [{"ref": a, "value": None} for a in downtime.get("alerts", [])[:3]], "measured": True})
+    else:
+        # No rental period yet: a bus drop is counted as one lost day, as a stated rule.
+        lost_days = len({e["day"] for e in drops})
+        up = round(100 * (1 - lost_days / len(days)), 2)
+        add("uptime_pct", up >= terms.uptime_pct,
+            f"Estimated uptime {up}% vs {terms.uptime_pct}% (no rental period recorded yet; each bus drop counted as a lost day).",
+            [e["id"] for e in drops[:3]], measured=False)
 
     add("warranty_months", g["age_months"] <= terms.warranty_months,
         f"Card is {g['age_months']} months old; warranty covers {terms.warranty_months} months.",
@@ -109,7 +154,8 @@ def check(terms: Terms, g: dict, fabric: dict | None = None) -> dict:
                          "evidence": [], "measured": True})
 
     breaches = [f for f in findings if f["status"] == "breach"]
-    credit = min(len(breaches) * terms.credit_pct_per_breach, terms.max_credit_pct)
+    health_breaches = [f for f in breaches if f["term"] != "uptime_pct" or not uptime_credit]
+    credit = min(uptime_credit + len(health_breaches) * terms.credit_pct_per_breach, terms.max_credit_pct)
     return {"findings": findings, "breaches": len(breaches), "credit_pct": credit,
             "status": "in_breach" if breaches else "compliant"}
 

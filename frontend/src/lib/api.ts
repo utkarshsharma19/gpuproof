@@ -55,7 +55,10 @@ export interface Rental {
   total_usd: number; created: number; renter_rules: Rule[]; renter_text: string;
   sla: { id: string; status: string } | null; status: string;
 }
+export interface Clause { key: string; title?: string | null; params: Record<string, string | number> }
 export interface Terms {
+  template: string; credit_tiers: [number, number][]; downtime_unit_min: number; claim_days: number; replacement_hours: number;
+  maintenance_notice_hours: number; maintenance_max_hours_month: number; clauses: Clause[];
   uptime_pct: number; max_temp_c: number; max_thermal_throttle_min_per_day: number;
   max_uncorrectable_ecc_per_week: number; bus_drops_allowed: number; min_pcie_width: number;
   response_hours: number; credit_pct_per_breach: number; max_credit_pct: number; warranty_months: number;

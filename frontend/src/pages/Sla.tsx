@@ -5,6 +5,7 @@ import { api, fmtTime, type SlaCheck, type Sla, type Terms } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useAction, useApi } from "../lib/hooks";
 import { Page } from "../components/Layout";
+import { SlaDocument } from "../components/SlaDocument";
 import { Battery, Callout, Card, Empty, ErrorText, Skeleton, StatusBadge, VerdictBadge } from "../components/ui";
 
 const NUM_TERMS: [keyof Terms, string, string, number?][] = [
@@ -15,11 +16,7 @@ const NUM_TERMS: [keyof Terms, string, string, number?][] = [
   ["response_hours", "Owner response time", "hours"], ["warranty_months", "Warranty", "months"],
   ["credit_pct_per_breach", "Service credit per breach", "%"], ["max_credit_pct", "Max total credit", "%"],
 ];
-const TEXT_TERMS: [keyof Terms, string][] = [
-  ["governing_law", "Governing law"], ["dispute_resolution", "Dispute resolution"],
-  ["liability_cap", "Liability cap"], ["data_use", "Data use"],
-];
-const TERM_LABEL = Object.fromEntries(NUM_TERMS.map(([k, l]) => [k, l]));
+const TERM_LABEL: Record<string, string> = { ...Object.fromEntries(NUM_TERMS.map(([k, l]) => [k, l])), min_fabric_bandwidth_pct: "Cluster network speed" };
 
 export default function SlaPage() {
   const [params, setParams] = useSearchParams();
@@ -59,16 +56,13 @@ function SlaDetail({ id, onChange }: { id: string; onChange: () => void }) {
   const [agree, setAgree] = useState(false);
   const [check, setCheck] = useState<SlaCheck | null>(null);
   useEffect(() => { if (s) { setTerms(s.terms); setCheck(s.last_check); } }, [s]);
-  const save = useAction(async () => { set(await api<Sla>(`/api/slas/${id}/terms`, { terms })); setAgree(false); onChange(); });
   const sign = useAction(async () => { set(await api<Sla>(`/api/slas/${id}/sign`, { terms_hash: s!.terms_hash, agree })); onChange(); });
   const run = useAction(async () => { setCheck(await api<SlaCheck>(`/api/slas/${id}/check`, {})); onChange(); });
   if (!s || !terms) return <Card><Skeleton rows={8} /></Card>;
 
-  const locked = s.status === "active";
-  const dirty = JSON.stringify(terms) !== JSON.stringify(s.terms);
+  const dirty = false;
   const mySig = user?.role === "owner" ? s.owner_signed : user?.role === "renter" ? s.renter_signed : null;
   const canSign = (user?.role === "owner" || user?.role === "renter") && !mySig && !dirty;
-  const setT = (k: keyof Terms, v: string | number) => setTerms({ ...terms, [k]: v });
 
   return (
     <div className="stack" style={{ gap: 16 }}>
@@ -131,26 +125,7 @@ function SlaDetail({ id, onChange }: { id: string; onChange: () => void }) {
         </Card>
       )}
 
-      <Card title={<span className="row" style={{ gap: 8 }}><PenLine size={16} />Terms</span>}
-        right={locked ? <span className="small muted">Locked — signed by both sides</span> : <span className="small muted">Any edit clears both signatures</span>}>
-        <div className="stack" style={{ gap: 16 }}>
-          <div className="grid g3">
-            {NUM_TERMS.map(([k, label, unit, step]) => (
-              <label key={k} className="field"><span>{label} <span className="faint">({unit})</span></span>
-                <input className="input num" type="number" step={step ?? 1} disabled={locked} value={terms[k] as number} onChange={e => setT(k, Number(e.target.value))} /></label>
-            ))}
-          </div>
-          <div className="grid g2">
-            {TEXT_TERMS.map(([k, label]) => (
-              <label key={k} className="field"><span>{label}</span>
-                <textarea className="input" style={{ minHeight: 62 }} disabled={locked} maxLength={400} value={terms[k] as string} onChange={e => setT(k, e.target.value)} /></label>
-            ))}
-          </div>
-          {!locked && <div className="row"><button className="btn" disabled={!dirty || save.busy} onClick={() => save.run()}>Save changes</button>
-            {dirty && <button className="btn ghost" onClick={() => setTerms(s.terms)}>Discard</button>}</div>}
-          <ErrorText error={save.error} />
-        </div>
-      </Card>
+      <SlaDocument s={s} onSaved={x => { set(x); setTerms(x.terms); setAgree(false); onChange(); }} />
 
       <Card title={<span className="row" style={{ gap: 8 }}><FileSignature size={16} />Signatures</span>}>
         <div className="stack" style={{ gap: 14 }}>
@@ -170,7 +145,6 @@ function SlaDetail({ id, onChange }: { id: string; onChange: () => void }) {
               <div className="row"><button className="btn primary" disabled={!agree || sign.busy} onClick={() => sign.run()}><Scale size={15} />Sign as {user!.role}</button></div>
             </>
           )}
-          {dirty && <Callout tone="warn">Save your changes before signing.</Callout>}
           <ErrorText error={sign.error} />
         </div>
       </Card>

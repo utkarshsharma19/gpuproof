@@ -1596,8 +1596,9 @@ def check_sla(sid: str, user=Depends(need())):
     s = _sla(sid, user)
     x = _gpu(s["gpu_id"])
     t = Terms(**json.loads(s["terms"]))
-    result = sla_check(t, x["gpu"])
-    key = hashlib.sha256((s["terms_hash"] + json.dumps(x["gpu"]["days"]) + json.dumps(x["gpu"]["events"])).encode()).hexdigest()
+    dt = _rental_downtime(s["rental_id"])
+    result = sla_check(t, x["gpu"], downtime=dt)
+    key = hashlib.sha256((s["terms_hash"] + json.dumps(x["gpu"]["days"]) + json.dumps(x["gpu"]["events"]) + json.dumps(dt)).encode()).hexdigest()
     prev = json.loads(s["last_check"]) if s["last_check"] else None
     if prev and prev.get("key") == key:
         return prev
@@ -3015,3 +3016,79 @@ def set_ownership(aid: str, body: OwnershipIn, user=Depends(need_owner)):
     STORE.q("UPDATE agents SET meta=? WHERE agent_id=?", (json.dumps(meta), aid))
     STORE.audit(user["id"], "ownership_statement", agent=aid, basis=body.basis)
     return {"basis": body.basis, "statement": OWNERSHIP_TEXT[body.basis], "listed": [g for g in json.loads(a["gpu_ids"]) if g in GPUS and is_listed(g)]}
+
+
+# ---------------- SLA as a document: templates, clauses, GPU-based recommendations, PDF ----------------
+
+from . import sla_doc
+from fastapi.responses import Response as _Resp
+
+DOWN_RULES = ("silent", "access_offline", "xid", "ecc_uncorrected")
+
+
+def _rental_downtime(rid: str) -> dict | None:
+    """Downtime during a rental, from GPUProof's own alert records. None before the rental starts."""
+    r = STORE.q("SELECT * FROM rentals WHERE id=?", (rid,), one=True)
+    if not r or not r["activated"]:
+        return None
+    start = r["activated"]
+    end = min(time.time(), r["ended"] or time.time(), start + r["hours"] * 3600)
+    gids = json.loads(r["gpu_ids"]) or [r["gpu_id"]]
+    intervals, ids = [], []
+    for a in STORE.q("SELECT * FROM alerts WHERE rule IN ('silent','access_offline','xid','ecc_uncorrected')"):
+        if a["gpu_id"] not in gids or a["severity"] not in ("serious", "critical"):
+            continue
+        a0, a1 = max(a["opened"], start), min(a["resolved"] or time.time(), end)
+        if a1 > a0:
+            intervals.append(round((a1 - a0) / 60, 1)); ids.append(a["id"])
+    return {"period_min": max(1, round((end - start) / 60)), "intervals_min": intervals, "alerts": ids}
+
+
+def _sla_ctx(s: dict) -> dict:
+    r = STORE.q("SELECT * FROM rentals WHERE id=?", (s["rental_id"],), one=True) or {}
+    gids = json.loads(r.get("gpu_ids") or "[]") or [s["gpu_id"]]
+    g = GPUS.get(s["gpu_id"], {}).get("gpu", {})
+    renter = STORE.get_user(s["renter_id"])
+    a = _agent_of_gpu(s["gpu_id"])
+    models = {}
+    for gid in gids:
+        m = GPUS.get(gid, {}).get("gpu", {}).get("model", "GPU")
+        models[m] = models.get(m, 0) + 1
+    outages = STORE.q("SELECT COUNT(*) n FROM alerts WHERE gpu_id=? AND rule='silent'", (s["gpu_id"],), one=True)["n"]
+    return {"sla_id": s["id"], "rental": s["rental_id"], "owner": s["owner_ref"], "renter": renter["username"] if renter else "renter",
+            "gpus": ", ".join(f"{n} x {m}" for m, n in models.items()) + f" ({', '.join(gids[:4])}{'…' if len(gids) > 4 else ''})",
+            "hours": r.get("hours", 0), "rate": f"${r.get('rate', 0):.2f}", "level": eff_level(g) or 0,
+            "protection": protection_state(a)["state"] if a else ("demo" if g.get("synthetic", True) else "unknown"),
+            "multi_node": len({(GPUS.get(x, {}).get("gpu", {}).get("cluster") or {}).get("node") for x in gids}) > 1,
+            "access_agent": bool(a and a.get("last_serve") and time.time() - a["last_serve"] < SERVE_FRESH_S) or g.get("synthetic", True),
+            "outage_alerts": outages, "synthetic": g.get("synthetic", True)}
+
+
+@app.get("/api/sla/library")
+def sla_library():
+    return {"templates": {k: {"label": v["label"], "who": v["who"], "min_level": v["min_level"], "set": v["set"]} for k, v in sla_doc.TEMPLATES.items()},
+            "clauses": {k: {"title": c["title"], "why": c["why"], "text": c["text"], "params": c["params"]} for k, c in sla_doc.CLAUSES.items()},
+            "benchmarks": sla_doc.BENCHMARKS,
+            "sections": {"base": [{"id": i, "title": t, "template": tp} for i, t, tp in sla_doc.BASE_SECTIONS],
+                         "end": [{"id": i, "title": t, "template": tp} for i, t, tp in sla_doc.END_SECTIONS]}}
+
+
+@app.get("/api/slas/{sid}/document")
+def sla_document(sid: str, user=Depends(need())):
+    s = _sla(sid, user)
+    t = Terms(**json.loads(s["terms"])).model_dump()
+    ctx = _sla_ctx(s)
+    g = GPUS.get(s["gpu_id"], {}).get("gpu", {})
+    return {"sections": sla_doc.sections(t, ctx), "recommendations": sla_doc.recommendations(t, g, ctx),
+            "compare": sla_doc.compare(t), "context": ctx}
+
+
+@app.get("/api/slas/{sid}/pdf")
+def sla_pdf(sid: str, user=Depends(need())):
+    s = _sla(sid, user)
+    t = Terms(**json.loads(s["terms"])).model_dump()
+    ctx = _sla_ctx(s)
+    data = sla_doc.pdf(t, ctx, [("Owner", s["owner_ref"], s["owner_signed"]), ("Renter", ctx["renter"], s["renter_signed"])], s["terms_hash"])
+    STORE.audit(user["id"], "sla_pdf", sla=sid)
+    return _Resp(data, media_type="application/pdf",
+                 headers={"Content-Disposition": f'attachment; filename="{sla_doc.safe_filename("GPUProof-SLA-" + sid)}.pdf"'})

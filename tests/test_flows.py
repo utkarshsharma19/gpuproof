@@ -244,3 +244,45 @@ def test_readiness_redacts_security_for_strangers(app):
     rep = post(alice, "/api/readiness", {"kind": "cluster", "id": cid, "count": 8})
     sec = [c for c in rep["checks"] if c["area"] == "security" and c["status"] != "pass"]
     assert sec and all("details are shown to the owner" in c["detail"] for c in sec)
+
+
+def test_sla_document_templates_clauses_pdf(app):
+    """Template, + clause, GPU-based recommendations, measured uptime from alerts, and the PDF."""
+    import json, time
+    server, login, clusters = app
+    bob = login("bob", "bob-pass-123")
+    busy = server.busy_gpus()
+    gid = next(g["id"] for g in reversed(bob.get("/api/listings?scope=demo&verdict=healthy&limit=80").json()["rows"])
+               if g["id"].startswith("gpu-") and g["owner"] != "owner-u0" and g["id"] not in busy)
+    rid = post(bob, f"/api/gpus/{gid}/rent", {"hours": 96})["id"]
+    sla = next(x for x in bob.get("/api/slas").json() if x["rental"] == rid)
+    assert sla["terms"]["template"] in ("starter", "production") and {c["key"] for c in sla["terms"]["clauses"]} >= {"data_wipe", "network_scope"}
+    lib = bob.get("/api/sla/library").json()
+    assert set(lib["templates"]) == {"starter", "production", "critical"} and "fabric" in lib["clauses"]
+    doc = bob.get(f"/api/slas/{sla['id']}/document").json()
+    titles = [x["title_n"] for x in doc["sections"]]
+    assert titles[0].startswith("1. Parties") and any("Renter data" in t for t in titles)
+    assert "alert records" in next(x["text"] for x in doc["sections"] if x["id"] == "availability")
+    assert any(r["id"] == "replacement" for r in doc["recommendations"])          # 96-hour rental -> replacement clause suggested
+    # switch to Critical and add a custom clause
+    t = sla["terms"] | lib["templates"]["critical"]["set"] | {"template": "critical"}
+    t["clauses"] = t["clauses"] + [{"key": "custom", "title": "Quiet hours", "params": {"text": "No maintenance 9am-6pm renter time."}}]
+    s2 = post(bob, f"/api/slas/{sla['id']}/terms", {"terms": t})
+    assert s2["terms"]["uptime_pct"] == 99.5 and s2["terms"]["clauses"][-1]["title"] == "Quiet hours"
+    doc = bob.get(f"/api/slas/{sla['id']}/document").json()
+    assert any("No maintenance 9am-6pm" in x["text"] for x in doc["sections"])
+    assert doc["context"]["synthetic"] and not any(r["id"] == "level" for r in doc["recommendations"])   # demo GPU: no trust-level advice
+    bad = dict(t, clauses=[{"key": "rm -rf", "params": {}}])
+    assert bob.post(f"/api/slas/{sla['id']}/terms", json={"terms": bad}, headers=H).status_code == 422
+    pdf = bob.get(f"/api/slas/{sla['id']}/pdf")
+    assert pdf.status_code == 200 and pdf.content[:5] == b"%PDF-" and len(pdf.content) > 2000
+    # measured uptime: activate, record a 90-minute outage alert, check
+    seller_ref = server.GPUS[gid]["gpu"]["listing"]["owner"]
+    server.STORE.q("UPDATE rentals SET status='active', activated=? WHERE id=?", (time.time() - 10 * 3600, rid))
+    server.STORE.q("INSERT INTO alerts(id,gpu_id,owner_ref,rental_id,rule,severity,status,title,detail,evidence,opened,updated,resolved)"
+                   " VALUES('alr-test1',?,?,?,'silent','serious','resolved','quiet','x','{}',?,?,?)",
+                   (gid, seller_ref, rid, time.time() - 5 * 3600, time.time(), time.time() - 3.5 * 3600))
+    chk = post(bob, f"/api/slas/{sla['id']}/check")
+    up = next(f for f in chk["result"]["findings"] if f["term"] == "uptime_pct")
+    assert up["measured"] and up["status"] == "breach" and "90" in up["text"] and chk["result"]["credit_pct"] >= 50
+    assert login("alice", "alice-pass-123").get(f"/api/slas/{sla['id']}/pdf").status_code == 404   # not her agreement

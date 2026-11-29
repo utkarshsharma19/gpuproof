@@ -9,3 +9,4 @@ pyjwt[crypto]
 pytest
 stripe
 uvicorn
+reportlab>=4.2
