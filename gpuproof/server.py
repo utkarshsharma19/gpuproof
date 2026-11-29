@@ -2523,9 +2523,11 @@ class CapsIn(AgentSigned):
 @app.post("/api/agents/{aid}/capabilities")
 def agent_capabilities(aid: str, body: CapsIn):
     _verify_agent_request(aid, body.model_dump())
-    caps = {k: body.capabilities.get(k) for k in ("hosted_notebook", "cpu_vendor", "host_snp", "host_tdx", "in_confidential_vm", "cvm_provider",
+    caps = {k: body.capabilities.get(k) for k in ("hosted_notebook", "host_signals", "cpu_vendor", "host_snp", "host_tdx", "in_confidential_vm", "cvm_provider",
                                                    "gpus", "gpu_cc_capable", "gpu_cc_mode_on", "kernel", "checked")}
     caps["gpus"] = [str(g)[:80] for g in (caps["gpus"] or [])][:16]
+    if not isinstance(caps.get("host_signals"), dict) or len(json.dumps(caps["host_signals"])) > 6000:
+        caps["host_signals"] = None
     STORE.q("UPDATE agents SET capabilities=? WHERE agent_id=?", (json.dumps(caps), aid))
     a = STORE.q("SELECT * FROM agents WHERE agent_id=?", (aid,), one=True)
     st = protection_state(a)
@@ -2784,7 +2786,7 @@ def listing_checks(gid: str) -> list[dict] | None:
     if block and basis != "test":
         own_detail = f"This machine is on {block}. It belongs to that provider and can only be a test machine."
     elif review and basis in ("own", "lease_allows") and (own or {}).get("review") != "approved":
-        own_detail = (f"It connects from a {review} data-centre network. An admin is checking that it is your own hardware."
+        own_detail = (f"An admin is checking that it is your own hardware: {review}."
                       if (own or {}).get("review") != "rejected" else f"An admin did not accept the ownership statement: {(own or {}).get('review_note', '')}")
     return [
         c("ownership", own_ok, "Owner may rent or sell this machine", own_detail),
@@ -3060,7 +3062,7 @@ def set_ownership(aid: str, body: OwnershipIn, user=Depends(need_owner)):
                                      "reselling it, so it can only be a test machine.")
     rec = {"basis": body.basis, "statement": OWNERSHIP_TEXT[body.basis], "by": user["id"], "time": time.time()}
     if review and body.basis != "test":
-        rec |= {"review": "pending", "review_reason": f"connects from the {review} data-centre network"}
+        rec |= {"review": "pending", "review_reason": review}
     meta = json.loads(a["meta"]) | {"ownership": rec}
     STORE.q("UPDATE agents SET meta=? WHERE agent_id=?", (json.dumps(meta), aid))
     STORE.audit(user["id"], "ownership_statement", agent=aid, basis=body.basis)
@@ -3144,16 +3146,34 @@ def sla_pdf(sid: str, user=Depends(need())):
 
 
 
+CLOUD_INIT_CLOUDS = {"aws": "AWS", "ec2": "AWS", "gce": "Google Cloud", "azure": "Microsoft Azure", "oracle": "Oracle Cloud",
+                     "digitalocean": "DigitalOcean", "hetzner": "Hetzner Cloud", "vultr": "Vultr", "linode": "Linode / Akamai",
+                     "akamai": "Linode / Akamai", "openstack": "an OpenStack cloud", "aliyun": "Alibaba Cloud", "ibmcloud": "IBM Cloud",
+                     "scaleway": "Scaleway", "exoscale": "Exoscale", "upcloud": "UpCloud", "cloudstack": "a CloudStack cloud",
+                     "gridscale": "gridscale", "brightbox": "Brightbox", "e24cloud": "e24cloud", "nwcs": "NWCS", "cloudsigma": "CloudSigma"}
+
+
 def _platform_flags(a: dict) -> tuple[str | None, str | None]:
-    """(blocked: provider whose machine this is, review: data-centre network needing an admin check)."""
+    """(blocked: provider whose machine this is, review: reason an admin must check the ownership statement)."""
     caps = json.loads(a["capabilities"]) if a.get("capabilities") else {}
     if caps.get("hosted_notebook"):
         return f"{caps['hosted_notebook']} (detected on the machine)", None
+    sig = caps.get("host_signals") or {}
+    if sig.get("metadata_service"):
+        return f"{sig['metadata_service']} (its cloud metadata service answered on the machine)", None
+    ci = str(sig.get("cloud_init") or "").lower()
+    if ci in CLOUD_INIT_CLOUDS:
+        return f"{CLOUD_INIT_CLOUDS[ci]} (the machine's setup tool says so)", None
+    cloud_nic = next((n["kind"] for n in sig.get("nics") or [] if "Amazon" in n.get("kind", "") or "Google" in n.get("kind", "")), None)
+    if cloud_nic:
+        return f"a cloud network card: {cloud_nic}", None
+    if sig.get("default_route_tunnel"):
+        return None, f"its internet traffic leaves through a tunnel or VPN ({sig.get('default_route_if')}), so its real network cannot be checked"
     res = (json.loads(a["ip_check"]) if a.get("ip_check") else {}).get("result")
     if res and res["kind"] == "cloud":
         return f"the {res['provider']} network (from its IP address)", None
     if res and res["kind"] == "datacenter":
-        return None, res["provider"]
+        return None, f"it connects from {res['provider']}"
     return None, None
 
 

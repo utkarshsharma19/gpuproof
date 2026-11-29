@@ -40,7 +40,7 @@ export default function Legal() {
           <h2>5. Owners' responsibilities</h2>
           <ul>
             <li>List only machines you own, or physical hardware you lease under a contract that allows renting it out. Cloud servers (AWS, Google Cloud, Azure, RunPod, Vast.ai and similar), Colab and Kaggle can only be test machines: they belong to the provider.</li>
-            <li>GPUProof checks this: the agent recognises cloud and notebook machines, and the address a machine connects from is matched against published cloud IP ranges and network ownership data, on our own servers. Machines on data-centre networks are checked by an admin before listing. False ownership statements end the account.</li>
+            <li>GPUProof checks this. On the machine, the agent looks for signs of a rented cloud server: a cloud metadata service, the cloud's setup tool, cloud network cards, or internet traffic routed through a tunnel or VPN. On our servers, the addresses the machine uses (to reach us, and for renters to reach it) are matched against published cloud IP ranges and network ownership data. Cloud machines can only be test machines; machines on hosting networks or behind tunnels are checked by an admin before listing. False ownership statements end the account.</li>
             <li>Upload telemetry only from GPUs you own or are allowed to share, and only data you have the right to share.</li>
             <li>Do not edit logs to hide faults. Tampering can void an SLA.</li>
           </ul>

@@ -78,3 +78,12 @@ def test_rented_platform_detection(monkeypatch, tmp_path):
     files.clear()
     monkeypatch.setenv("RUNPOD_POD_ID", "abc123")
     assert ak.rented_platform() == "RunPod"
+
+
+def test_host_signals_tunnel_and_nics(monkeypatch, tmp_path):
+    from gpuproof import agentkit as ak
+    files = {"/proc/net/route": "Iface\tDestination\tGateway\nwg0\t00000000\t0100000A\neth0\t0000A8C0\t00000000\n"}
+    monkeypatch.setattr(ak, "_read", lambda p: files.get(p, ""))
+    monkeypatch.setattr(ak, "metadata_service", lambda timeout=0.6: None)
+    sig = ak.host_signals()
+    assert sig["default_route_if"] == "wg0" and sig["default_route_tunnel"] is True and sig["metadata_service"] is None

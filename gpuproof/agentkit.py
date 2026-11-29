@@ -549,6 +549,67 @@ def rented_platform() -> str | None:
     return None
 
 
+# Cloud metadata services: (name, url, headers). Almost every cloud, large or small, answers at this link-local
+# address inside its VMs; an owner's own server does not. Short timeouts; nothing is sent anywhere else.
+METADATA_PROBES = [
+    ("AWS", "http://169.254.169.254/latest/api/token", {"X-aws-ec2-metadata-token-ttl-seconds": "60"}, "PUT"),
+    ("Google Cloud", "http://169.254.169.254/computeMetadata/v1/instance/id", {"Metadata-Flavor": "Google"}, "GET"),
+    ("Microsoft Azure", "http://169.254.169.254/metadata/instance?api-version=2021-02-01", {"Metadata": "true"}, "GET"),
+    ("Oracle Cloud", "http://169.254.169.254/opc/v2/instance/id", {"Authorization": "Bearer Oracle"}, "GET"),
+    ("DigitalOcean", "http://169.254.169.254/metadata/v1/id", {}, "GET"),
+    ("Hetzner Cloud", "http://169.254.169.254/hetzner/v1/metadata/instance-id", {}, "GET"),
+    ("an OpenStack cloud", "http://169.254.169.254/openstack/latest/meta_data.json", {}, "GET"),
+    ("a cloud (EC2-style metadata)", "http://169.254.169.254/latest/meta-data/instance-id", {}, "GET"),
+]
+CLOUD_NIC = {"0x1d0f": "Amazon ENA (AWS)", "0x1ae0": "Google gVNIC (Google Cloud)"}
+PHYSICAL_NIC = {"0x8086": "Intel", "0x15b3": "Mellanox/NVIDIA", "0x14e4": "Broadcom", "0x10ec": "Realtek", "0x1077": "QLogic", "0x19a2": "Emulex", "0x1924": "Solarflare"}
+TUNNEL_PREFIX = ("wg", "tun", "tap", "tailscale", "zt", "ppp", "utun", "ipsec", "nordlynx", "proton", "mullvad", "cloudflare")
+
+
+def metadata_service(timeout: float = 0.6) -> str | None:
+    import urllib.request as ur
+    for name, url, headers, method in METADATA_PROBES:
+        try:
+            req = ur.Request(url, headers=headers, method=method)
+            with ur.build_opener(ur.ProxyHandler({})).open(req, timeout=timeout) as r:
+                if r.status == 200 and r.read(256):
+                    return name
+        except Exception:
+            continue
+    return None
+
+
+def host_signals() -> dict:
+    """Facts about this machine that tell an owner's own server apart from a rented cloud VM. Read-only."""
+    sig: dict = {}
+    cid = _read("/run/cloud-init/cloud-id") or _read("/run/cloud-init/cloud-id-default")
+    ds = _read("/run/cloud-init/ds-identify.result")
+    m = _re.search(r"datasource:\s*(\w+)", ds) if ds else None
+    sig["cloud_init"] = cid or (m.group(1) if m else None)
+    nics = []
+    try:
+        for dev in sorted(Path("/sys/class/net").iterdir()):
+            if dev.name == "lo":
+                continue
+            vendor = _read(str(dev / "device" / "vendor"))
+            driver = Path(dev / "device" / "driver").resolve().name if (dev / "device" / "driver").exists() else ""
+            nics.append({"name": dev.name, "vendor": vendor, "driver": driver,
+                         "kind": CLOUD_NIC.get(vendor) or ("Hyper-V (Azure or Hyper-V)" if driver == "hv_netvsc" else
+                                 "virtio (virtual)" if vendor == "0x1af4" or driver == "virtio_net" else PHYSICAL_NIC.get(vendor) or "")})
+    except OSError:
+        pass
+    sig["nics"] = nics[:12]
+    route = _read("/proc/net/route").splitlines()[1:]
+    default = next((l.split()[0] for l in route if len(l.split()) > 2 and l.split()[1] == "00000000"), None)
+    sig["default_route_if"] = default
+    sig["default_route_tunnel"] = bool(default and (default.lower().startswith(TUNNEL_PREFIX) or _read(f"/sys/class/net/{default}/type") == "65534"))
+    sig["bmc"] = Path("/dev/ipmi0").exists() or Path("/dev/ipmi/0").exists()
+    sig["hypervisor"] = " hypervisor" in " " + " ".join(l for l in _read("/proc/cpuinfo").splitlines() if l.startswith("flags"))
+    sig["chassis_type"] = _read("/sys/class/dmi/id/chassis_type")
+    sig["metadata_service"] = metadata_service()
+    return sig
+
+
 def capabilities() -> dict:
     """What protection this machine supports and uses. Read-only."""
     cpuinfo = _read("/proc/cpuinfo")
@@ -574,7 +635,8 @@ def capabilities() -> dict:
     except (OSError, subprocess.TimeoutExpired):
         pass
     hosted = rented_platform()
-    return {"hosted_notebook": hosted, "cpu_vendor": vendor, "host_snp": host_snp, "host_tdx": host_tdx, "in_confidential_vm": in_cvm,
+    signals = host_signals()
+    return {"hosted_notebook": hosted, "host_signals": signals, "cpu_vendor": vendor, "host_snp": host_snp, "host_tdx": host_tdx, "in_confidential_vm": in_cvm,
             "cvm_provider": provider, "gpus": gpus, "gpu_cc_capable": bool(gpus) and all(CC_GPU_RE.search(g) for g in gpus),
             "gpu_cc_mode_on": cc_on, "kernel": _read("/proc/sys/kernel/osrelease"), "checked": int(time.time())}
 

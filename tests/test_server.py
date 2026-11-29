@@ -493,10 +493,41 @@ def test_ip_owner_check(srv, monkeypatch):
     dc, p3 = enroll("rack-box"); checkin(dc, p3, "88.198.1.1")
     assert own(dc).status_code == 200
     ag = next(x for x in owner.get("/api/owner/agents").json() if x["agent_id"] == dc)
-    assert ag["meta"]["ownership"]["review"] == "pending" and ag["platform"]["review"] == "Hetzner"
+    assert ag["meta"]["ownership"]["review"] == "pending" and "Hetzner" in ag["platform"]["review"]
     server.STORE.create_user("ipadmin1", "admin-pass-222", "admin")
     adm = login(srv, "ipadmin1", "admin-pass-222")
     pend = adm.get("/api/admin/ownership-reviews").json()
     assert any(p["agent_id"] == dc and p["ip_checks"][0]["owner"]["provider"] == "Hetzner" for p in pend)
     assert owner.get("/api/admin/ownership-reviews").status_code == 403
     assert adm.post(f"/api/admin/ownership-reviews/{dc}", json={"approve": True, "note": "colo invoice seen"}, headers=H).json()["review"] == "approved"
+
+
+def test_host_signals_catch_unnamed_clouds(srv):
+    """A cloud's metadata service, its setup tool, or its network card lock a machine to test-only even when the
+    provider is unknown; a tunnel as the way out sends it to review; an owner's own VM passes."""
+    import os, time
+    from gpuproof import agentkit as ak
+    server, TC, _ = srv
+    server.STORE.create_user("sigowner", "owner-pass-777", "owner")
+    owner = login(srv, "sigowner", "owner-pass-777")
+    def case(sig):
+        priv, pub = ak.new_keypair()
+        aid = owner.post("/api/owner/agents", headers=H, json={"public_key": pub, "label": "box", "age_months": 3, "power_on_hours": 900,
+            "sla_id": "STD-24", "buy_usd": 900, "rent_per_hr": 0.3, "region": "tx", "attest": True}).json()["agent_id"]
+        body = ak.sign({"capabilities": {"gpus": ["RTX 4090"], "host_signals": sig}, "agent_id": aid, "ts": int(time.time()), "nonce": os.urandom(12).hex()}, priv)
+        assert TC(server.app).post(f"/api/agents/{aid}/capabilities", json=body, headers=H).status_code == 200
+        r = owner.post(f"/api/owner/agents/{aid}/ownership", json={"basis": "own", "confirm": True}, headers=H)
+        ag = next(x for x in owner.get("/api/owner/agents").json() if x["agent_id"] == aid)
+        return r, ag
+    own_vm = {"cloud_init": "multipass", "nics": [{"name": "eth0", "vendor": "0x1af4", "driver": "virtio_net", "kind": "virtio (virtual)"}],
+              "default_route_if": "eth0", "default_route_tunnel": False, "metadata_service": None}
+    r, ag = case(own_vm)
+    assert r.status_code == 200 and not ag["platform"]["block"] and not ag["platform"]["review"]
+    r, _ = case(own_vm | {"metadata_service": "an OpenStack cloud"})
+    assert r.status_code == 409 and "metadata service" in r.json()["detail"]
+    r, _ = case(own_vm | {"cloud_init": "vultr"})
+    assert r.status_code == 409 and "Vultr" in r.json()["detail"]
+    r, _ = case(own_vm | {"nics": [{"name": "ens5", "vendor": "0x1d0f", "driver": "ena", "kind": "Amazon ENA (AWS)"}]})
+    assert r.status_code == 409 and "Amazon ENA" in r.json()["detail"]
+    r, ag = case(own_vm | {"default_route_if": "wg0", "default_route_tunnel": True})
+    assert r.status_code == 200 and ag["meta"]["ownership"]["review"] == "pending" and "wg0" in ag["platform"]["review"]

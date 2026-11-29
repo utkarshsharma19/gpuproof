@@ -18,6 +18,7 @@ import gzip
 import io
 import ipaddress
 import json
+import re
 import urllib.request
 from functools import lru_cache
 from pathlib import Path
@@ -48,6 +49,11 @@ AS_NAMES = [
     ("colocrossing", "ColoCrossing", "datacenter"), ("datacamp", "DataCamp", "datacenter"), ("m247", "M247", "datacenter"),
     ("servers.com", "Servers.com", "datacenter"), ("phoenixnap", "phoenixNAP", "datacenter"), ("cherry servers", "Cherry Servers", "datacenter"),
 ]
+AS_NAMES += [("cloudflare", "Cloudflare (tunnel or VPN)", "datacenter"), ("ngrok", "ngrok (tunnel)", "datacenter"),
+             ("tailscale", "Tailscale (VPN)", "datacenter"), ("nordvpn", "NordVPN", "datacenter"), ("mullvad", "Mullvad VPN", "datacenter"),
+             ("proton", "Proton VPN", "datacenter"), ("expressvpn", "ExpressVPN", "datacenter"), ("private internet access", "PIA VPN", "datacenter")]
+# Unknown small providers: any network whose registered name says it hosts servers goes to admin review.
+GENERIC_HOSTING = re.compile(r"\b(hosting|hoster|webhost|servers?|vps|vds|cloud|datacenter|data ?cent(er|re)|colo|colocation|dedicated|compute|gpu|baremetal|bare metal)\b", re.I)
 KIND_RANK = {"cloud": 2, "datacenter": 1}
 
 
@@ -79,6 +85,8 @@ def classify_as(name: str) -> tuple[str, str] | None:
     for key, provider, kind in AS_NAMES:
         if key in low:
             return provider, kind
+    if GENERIC_HOSTING.search(name):
+        return f"a hosting network ({name.split(' - ')[-1].strip()[:50]})", "datacenter"
     return None
 
 
