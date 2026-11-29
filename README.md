@@ -31,6 +31,8 @@ Buying or renting a used GPU today is a gamble: you can't easily tell whether a 
 - [Security and privacy](#security-and-privacy)
 - [Known limits](#known-limits)
 
+The full per-user technical and UI flows, data inventory and security model are in [docs/SYSTEM_FLOWS.md](docs/SYSTEM_FLOWS.md).
+
 ---
 
 ## How it works

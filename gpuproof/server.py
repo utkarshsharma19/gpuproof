@@ -339,7 +339,7 @@ def signup(body: SignupIn, request: Request, response: Response):
 
 @app.post("/api/auth/login")
 def login(body: LoginIn, request: Request, response: Response):
-    key = f"{body.username.lower()}|{request.client.host if request.client else '-'}"
+    key = f"{body.username.lower()}|{_client_ip(request) or '-'}"   # real client IP behind Render's proxy
     if LIMITER.blocked(key):
         raise HTTPException(429, "Too many failed tries. Wait 15 minutes.")
     u = STORE.check_password(body.username, body.password)
