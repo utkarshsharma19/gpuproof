@@ -464,3 +464,39 @@ def test_ownership_statement_and_hosted_notebooks(srv):
     r = owner.post(f"/api/owner/agents/{aid}/ownership", json={"basis": "test"}, headers=H).json()
     assert r["basis"] == "test" and r["listed"] == []
     assert owner.get("/api/owner/agents").json()[0]["meta"]["ownership"]["basis"] == "test"
+
+
+def test_ip_owner_check(srv, monkeypatch):
+    """Cloud IPs lock a machine to test-only; data-centre IPs need an admin to approve the ownership statement."""
+    import os, time
+    from gpuproof import agentkit as ak
+    server, TC, _ = srv
+    monkeypatch.setenv("GPUPROOF_TRUST_PROXY", "1")
+    server.STORE.create_user("ipowner1", "owner-pass-222", "owner")
+    owner = login(srv, "ipowner1", "owner-pass-222")
+    def enroll(label):
+        priv, pub = ak.new_keypair()
+        aid = owner.post("/api/owner/agents", headers=H, json={"public_key": pub, "label": label, "age_months": 3, "power_on_hours": 900,
+            "sla_id": "STD-24", "buy_usd": 900, "rent_per_hr": 0.3, "region": "tx", "attest": True}).json()["agent_id"]
+        return aid, priv
+    def checkin(aid, priv, ip):
+        body = ak.sign({"capabilities": {"gpus": ["RTX 4090"]}, "agent_id": aid, "ts": int(time.time()), "nonce": os.urandom(12).hex()}, priv)
+        assert TC(server.app).post(f"/api/agents/{aid}/capabilities", json=body, headers=H | {"X-Forwarded-For": ip}).status_code == 200
+    own = lambda aid: owner.post(f"/api/owner/agents/{aid}/ownership", json={"basis": "own", "confirm": True}, headers=H)
+    aws, p1 = enroll("aws-box"); checkin(aws, p1, "3.5.140.2")
+    r = own(aws)
+    assert r.status_code == 409 and "AWS" in r.json()["detail"]
+    ag = next(x for x in owner.get("/api/owner/agents").json() if x["agent_id"] == aws)
+    assert ag["network"]["provider"] == "AWS" and ag["platform"]["block"]
+    home, p2 = enroll("home-box"); checkin(home, p2, "73.12.4.5")
+    assert own(home).status_code == 200
+    dc, p3 = enroll("rack-box"); checkin(dc, p3, "88.198.1.1")
+    assert own(dc).status_code == 200
+    ag = next(x for x in owner.get("/api/owner/agents").json() if x["agent_id"] == dc)
+    assert ag["meta"]["ownership"]["review"] == "pending" and ag["platform"]["review"] == "Hetzner"
+    server.STORE.create_user("ipadmin1", "admin-pass-222", "admin")
+    adm = login(srv, "ipadmin1", "admin-pass-222")
+    pend = adm.get("/api/admin/ownership-reviews").json()
+    assert any(p["agent_id"] == dc and p["ip_checks"][0]["owner"]["provider"] == "Hetzner" for p in pend)
+    assert owner.get("/api/admin/ownership-reviews").status_code == 403
+    assert adm.post(f"/api/admin/ownership-reviews/{dc}", json={"approve": True, "note": "colo invoice seen"}, headers=H).json()["review"] == "approved"

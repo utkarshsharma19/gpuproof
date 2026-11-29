@@ -173,6 +173,36 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "object-src 'none'")
 
 
+AGENT_PATH = re.compile(r"^/api/agents/(agt-[0-9a-f]{8,32})/(push|assignments|capabilities|attest)")
+
+
+def _client_ip(request: Request) -> str:
+    """The machine's public address. Behind Render's proxy the first X-Forwarded-For hop is the real client."""
+    if os.environ.get("RENDER") or os.environ.get("GPUPROOF_TRUST_PROXY") == "1":
+        fwd = request.headers.get("x-forwarded-for", "")
+        if fwd:
+            return fwd.split(",")[0].strip()
+    return request.client.host if request.client else ""
+
+
+def _record_agent_ip(aid: str, ip: str) -> None:
+    """Remember where the agent connects from, and who owns that address (checked locally)."""
+    a = STORE.q("SELECT agent_id, last_ip, meta FROM agents WHERE agent_id=?", (aid,), one=True)
+    if not a or not ip or a.get("last_ip") == ip:
+        return
+    from . import ipowner
+    hosts = [h for h in [json.loads(a["meta"]).get("public_host")] if h]
+    checks = [{"ip": ip, "seen_as": "agent connection", "owner": ipowner.lookup(ip)}]
+    for h in hosts:
+        for hip in ipowner.resolve(h):
+            checks.append({"ip": hip, "seen_as": f"renter address {h}", "owner": ipowner.lookup(hip)})
+    worst = max((c["owner"] for c in checks if c["owner"]), key=lambda o: ipowner.KIND_RANK[o["kind"]], default=None)
+    STORE.q("UPDATE agents SET last_ip=?, ip_check=? WHERE agent_id=?",
+            (ip, json.dumps({"time": time.time(), "checks": checks, "result": worst}), aid))
+    if worst:
+        STORE.audit(None, "agent_ip_flag", agent=aid, provider=worst["provider"], kind=worst["kind"])
+
+
 @app.middleware("http")
 async def security(request: Request, call_next):
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith("/api/") \
@@ -182,6 +212,10 @@ async def security(request: Request, call_next):
         if int(request.headers.get("content-length") or 0) > 6_000_000:
             return JSONResponse({"detail": "request too large"}, status_code=413)
     resp = await call_next(request)
+    m = AGENT_PATH.match(request.url.path)
+    if m and request.method == "POST" and resp.status_code == 200:
+        from starlette.concurrency import run_in_threadpool
+        await run_in_threadpool(_record_agent_ip, m.group(1), _client_ip(request))
     resp.headers["Content-Security-Policy"] = CSP
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
@@ -1286,7 +1320,9 @@ def _agent_out(a: dict) -> dict:
             "gpu_ids": gids, "level": (eff_level(gpus[0]) if gpus else 0) or 0, "verification": ver,
             "challenge": json.loads(a["challenge"]) if a["challenge"] else None, "meta": json.loads(a["meta"]),
             "attestation": attest.current(STORE, a["agent_id"]), "protection": protection_state(a),
-            "capabilities": json.loads(a["capabilities"]) if a.get("capabilities") else None}
+            "capabilities": json.loads(a["capabilities"]) if a.get("capabilities") else None,
+            "platform": dict(zip(("block", "review"), _platform_flags(a))),
+            "network": (json.loads(a["ip_check"]) if a.get("ip_check") else {}).get("result")}
 
 
 @app.get("/api/agent/download")
@@ -2427,6 +2463,9 @@ def agent_assignment_status(aid: str, rid: str, body: AgentStatus):
         if not re.fullmatch(r"[A-Za-z0-9.\-:]+", host):
             raise HTTPException(422, "Bad host.")
         info |= {"user": _renter_user(rid), "host": host, "port": int(b.get("port", 22))}
+        meta = json.loads(a["meta"])
+        if meta.get("public_host") != host:      # new renter-facing address: re-check who owns it on the next request
+            STORE.q("UPDATE agents SET meta=?, last_ip=NULL WHERE agent_id=?", (json.dumps(meta | {"public_host": host}), aid))
     elif b["status"] == "error":
         info["detail"] = str(b.get("detail", ""))[:200]
     STORE.q("UPDATE rentals SET access=? WHERE id=?", (json.dumps(info), rid))
@@ -2541,7 +2580,9 @@ def _advisor_facts(user: dict) -> dict:
         machines.append({"id": a["agent_id"], "label": a["label"], "site": meta.get("site", ""), "fabric": meta.get("fabric", ""),
                          "gpus": json.loads(a["gpu_ids"]), "protection": protection_state(a)["state"],
                          "protection_detail": protection_state(a)["detail"],
-                         "capabilities": json.loads(a["capabilities"]) if a.get("capabilities") else None})
+                         "capabilities": json.loads(a["capabilities"]) if a.get("capabilities") else None,
+            "platform": dict(zip(("block", "review"), _platform_flags(a))),
+            "network": (json.loads(a["ip_check"]) if a.get("ip_check") else {}).get("result")})
     gpu_facts, open_world, meta_open, loose = [], set(), False, False
     for gid in gpus[:200]:
         x = GPUS[gid]; rep = x["report"]; g = x["gpu"]
@@ -2735,10 +2776,16 @@ def listing_checks(gid: str) -> list[dict] | None:
         return {"key": key, "ok": bool(ok), "label": label, "detail": detail, "needed_for": needed}
     own = json.loads(a["meta"]).get("ownership") if a else None
     basis = (own or {}).get("basis")
-    own_ok = basis in ("own", "lease_allows")
+    block, review = _platform_flags(a) if a else (None, None)
+    own_ok = basis in ("own", "lease_allows") and not block and (not review or (own or {}).get("review") == "approved")
     own_detail = {"own": "Owner confirmed they own this machine.", "lease_allows": "Owner confirmed they lease this physical hardware and the contract allows renting it out.",
                   "test": "Marked as a test machine: verified, but it cannot be rented or bought."}.get(basis,
                   "Confirm under My GPUs > Verified agents that you own this machine or are allowed to rent it out.")
+    if block and basis != "test":
+        own_detail = f"This machine is on {block}. It belongs to that provider and can only be a test machine."
+    elif review and basis in ("own", "lease_allows") and (own or {}).get("review") != "approved":
+        own_detail = (f"It connects from a {review} data-centre network. An admin is checking that it is your own hardware."
+                      if (own or {}).get("review") != "rejected" else f"An admin did not accept the ownership statement: {(own or {}).get('review_note', '')}")
     return [
         c("ownership", own_ok, "Owner may rent or sell this machine", own_detail),
         c("agent", a is not None, "GPUProof agent installed", "The machine was enrolled with its own signing key." if a else "Enroll the machine under My GPUs > Verified agents."),
@@ -3004,15 +3051,17 @@ OWNERSHIP_TEXT = {
 @app.post("/api/owner/agents/{aid}/ownership")
 def set_ownership(aid: str, body: OwnershipIn, user=Depends(need_owner)):
     a = _agent(aid, user)
-    caps = json.loads(a["capabilities"]) if a.get("capabilities") else {}
+    block, review = _platform_flags(a)
     if body.basis != "test":
         if not body.confirm:
             raise HTTPException(422, "Tick the box to confirm the statement.")
-        if caps.get("hosted_notebook"):
-            raise HTTPException(409, f"The agent reports this machine is a {caps['hosted_notebook']} machine. It belongs to that provider, "
-                                     "whose terms do not allow reselling it, so it can only be a test machine.")
-    meta = json.loads(a["meta"]) | {"ownership": {"basis": body.basis, "statement": OWNERSHIP_TEXT[body.basis],
-                                                  "by": user["id"], "time": time.time()}}
+        if block:
+            raise HTTPException(409, f"This machine is on {block}. It belongs to that provider, whose terms do not allow "
+                                     "reselling it, so it can only be a test machine.")
+    rec = {"basis": body.basis, "statement": OWNERSHIP_TEXT[body.basis], "by": user["id"], "time": time.time()}
+    if review and body.basis != "test":
+        rec |= {"review": "pending", "review_reason": f"connects from the {review} data-centre network"}
+    meta = json.loads(a["meta"]) | {"ownership": rec}
     STORE.q("UPDATE agents SET meta=? WHERE agent_id=?", (json.dumps(meta), aid))
     STORE.audit(user["id"], "ownership_statement", agent=aid, basis=body.basis)
     return {"basis": body.basis, "statement": OWNERSHIP_TEXT[body.basis], "listed": [g for g in json.loads(a["gpu_ids"]) if g in GPUS and is_listed(g)]}
@@ -3092,3 +3141,47 @@ def sla_pdf(sid: str, user=Depends(need())):
     STORE.audit(user["id"], "sla_pdf", sla=sid)
     return _Resp(data, media_type="application/pdf",
                  headers={"Content-Disposition": f'attachment; filename="{sla_doc.safe_filename("GPUProof-SLA-" + sid)}.pdf"'})
+
+
+
+def _platform_flags(a: dict) -> tuple[str | None, str | None]:
+    """(blocked: provider whose machine this is, review: data-centre network needing an admin check)."""
+    caps = json.loads(a["capabilities"]) if a.get("capabilities") else {}
+    if caps.get("hosted_notebook"):
+        return f"{caps['hosted_notebook']} (detected on the machine)", None
+    res = (json.loads(a["ip_check"]) if a.get("ip_check") else {}).get("result")
+    if res and res["kind"] == "cloud":
+        return f"the {res['provider']} network (from its IP address)", None
+    if res and res["kind"] == "datacenter":
+        return None, res["provider"]
+    return None, None
+
+
+@app.get("/api/admin/ownership-reviews")
+def ownership_reviews(status: str = "pending", user=Depends(need("admin"))):
+    out = []
+    for a in STORE.q("SELECT * FROM agents"):
+        own = json.loads(a["meta"]).get("ownership") or {}
+        if own.get("review") and (status == "all" or own["review"] == status):
+            ipc = json.loads(a["ip_check"]) if a.get("ip_check") else {}
+            out.append({"agent_id": a["agent_id"], "label": a["label"], "owner": a["owner_ref"], "statement": own.get("statement"),
+                        "basis": own.get("basis"), "review": own["review"], "reason": own.get("review_reason"),
+                        "ip_checks": ipc.get("checks", []), "gpus": json.loads(a["gpu_ids"] or "[]"), "time": own.get("time")})
+    return out
+
+
+class ReviewIn(BaseModel):
+    approve: bool
+    note: str = Field("", max_length=300)
+
+
+@app.post("/api/admin/ownership-reviews/{aid}")
+def decide_ownership(aid: str, body: ReviewIn, user=Depends(need("admin"))):
+    a = STORE.q("SELECT * FROM agents WHERE agent_id=?", (aid,), one=True)
+    own = (json.loads(a["meta"]).get("ownership") or {}) if a else {}
+    if not own.get("review"):
+        raise HTTPException(404, "Nothing to review for this machine.")
+    own |= {"review": "approved" if body.approve else "rejected", "review_note": body.note, "reviewed_by": user["id"], "reviewed": time.time()}
+    STORE.q("UPDATE agents SET meta=? WHERE agent_id=?", (json.dumps(json.loads(a["meta"]) | {"ownership": own}), aid))
+    STORE.audit(user["id"], "ownership_review", agent=aid, approve=body.approve)
+    return {"review": own["review"]}

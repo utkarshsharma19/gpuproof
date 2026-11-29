@@ -39,6 +39,8 @@ export default function Legal() {
 
           <h2>5. Owners' responsibilities</h2>
           <ul>
+            <li>List only machines you own, or physical hardware you lease under a contract that allows renting it out. Cloud servers (AWS, Google Cloud, Azure, RunPod, Vast.ai and similar), Colab and Kaggle can only be test machines: they belong to the provider.</li>
+            <li>GPUProof checks this: the agent recognises cloud and notebook machines, and the address a machine connects from is matched against published cloud IP ranges and network ownership data, on our own servers. Machines on data-centre networks are checked by an admin before listing. False ownership statements end the account.</li>
             <li>Upload telemetry only from GPUs you own or are allowed to share, and only data you have the right to share.</li>
             <li>Do not edit logs to hide faults. Tampering can void an SLA.</li>
           </ul>
@@ -49,6 +51,8 @@ export default function Legal() {
             <li>GPU serial numbers and UUIDs from logs are hashed and never stored in plain form.</li>
             <li>Telemetry is used only to check health and SLAs, and is shown only to the owner, the renter of that GPU and admins. It is not sold.</li>
             <li>When live AI mode is on, telemetry text and network rule text are sent to the AI model provider (Meta Muse Ember) to produce reports. The demo market data is synthetic.</li>
+            <li>We record the IP address each agent connects from, to check who owns the network. The check runs on our servers; the address is not sent to any other service.</li>
+            <li>Data we use from others: GPU rental prices from GetDeploying (CC BY 4.0); cloud providers' published IP ranges; IPtoASN network data (public domain).</li>
             <li>Sessions use an HttpOnly, SameSite=Strict cookie that expires after 12 hours. No third-party trackers or ads.</li>
             <li>You can ask an admin to delete your account and data. Audit entries needed for disputes may be kept for a limited time.</li>
           </ul>

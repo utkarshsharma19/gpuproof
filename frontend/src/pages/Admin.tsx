@@ -50,6 +50,7 @@ export default function Admin() {
         </div>
       )}
       <Measurements />
+      <OwnershipReviews />
       <Card title="Audit log · latest 200" pad={false}>
         {!audit.data ? <div className="card-b"><Skeleton /></div> : (
           <div className="table-wrap" style={{ maxHeight: 520 }}><table className="tbl">
@@ -61,5 +62,36 @@ export default function Admin() {
         )}
       </Card>
     </Page>
+  );
+}
+
+
+interface Review { agent_id: string; label: string; owner: string; statement: string; review: string; reason: string;
+  ip_checks: { ip: string; seen_as: string; owner: { provider: string; kind: string; asn: string; source: string } | null }[]; gpus: string[]; time: number }
+
+function OwnershipReviews() {
+  const { data, reload } = useApi<Review[]>("/api/admin/ownership-reviews");
+  const [note, setNote] = useState<Record<string, string>>({});
+  const decide = useAction(async (aid: string, approve: boolean) => { await api(`/api/admin/ownership-reviews/${aid}`, { approve, note: note[aid] ?? "" }); reload(); });
+  if (!data) return null;
+  return (
+    <Card title={`Ownership to check · ${data.length}`}>
+      {data.length === 0 ? <div className="small muted">Nothing waiting. Machines on data-centre networks show up here when their owner says they own the hardware.</div> : (
+        <div className="stack" style={{ gap: 12 }}>
+          {data.map(r => (
+            <div key={r.agent_id} className="issue">
+              <div className="row" style={{ justifyContent: "space-between" }}><b>{r.label}</b><span className="mono faint small">{r.agent_id} · {r.owner} · {fmtTime(r.time)}</span></div>
+              <div className="small" style={{ margin: "4px 0" }}>“{r.statement}”</div>
+              <div className="small muted">Why: {r.reason}. {r.ip_checks.map(c => `${c.seen_as} ${c.ip} → ${c.owner ? `${c.owner.provider} (${c.owner.asn || c.owner.source})` : "not a hosting network"}`).join(" · ")}</div>
+              <div className="small faint">Ask for proof such as a colocation or purchase invoice before approving.</div>
+              <div className="row" style={{ marginTop: 8 }}>
+                <input className="input" style={{ flex: 1 }} placeholder="Note (shown to the owner if rejected)" maxLength={300} value={note[r.agent_id] ?? ""} onChange={e => setNote({ ...note, [r.agent_id]: e.target.value })} />
+                <button className="btn" disabled={decide.busy} onClick={() => decide.run(r.agent_id, false)}>Reject</button>
+                <button className="btn primary" disabled={decide.busy} onClick={() => decide.run(r.agent_id, true)}>Approve</button>
+              </div>
+            </div>))}
+          <ErrorText error={decide.error} />
+        </div>)}
+    </Card>
   );
 }

@@ -173,6 +173,8 @@ export interface Agent {
   verification: Verification | null; challenge: Verification["challenge"]; meta: Record<string, string | number>;
   attestation: { id: string; expires: number; level4: boolean } | null;
   protection: Protection; capabilities: Record<string, unknown> | null;
+  platform: { block: string | null; review: string | null };
+  network: { provider: string; kind: "cloud" | "datacenter"; asn: string; source: string } | null;
 }
 export interface Protection { state: "protected" | "capable_not_protected" | "not_capable" | "unknown" | "demo"; label: string; detail: string; guide?: string[]; until?: number }
 export interface RenterRow { renter: string; rentals: RentalFull[]; gpus: string[]; income: number; gpu_hours: number; open_incidents: number; late_incidents: number; active: number }

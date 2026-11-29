@@ -47,7 +47,13 @@ def main(argv=None):
     sub.add_parser("migrate-to-pg", help="copy the local SQLite database and files into DATABASE_URL (Postgres)")
     sub.add_parser("seed-users", help="create demo owner/renter/admin accounts (passwords to data/demo_accounts.txt)")
     sub.add_parser("fetch-prices", help="refresh real GPU rental prices from GetDeploying (CC BY 4.0)")
+    sub.add_parser("fetch-ipdata", help="refresh cloud / data-centre IP ranges (official cloud lists + IPtoASN, public domain)")
     a = p.parse_args(argv)
+
+    if a.cmd == "fetch-ipdata":
+        from . import ipowner
+        print(ipowner.fetch(), "->", ipowner.SEED)
+        return
 
     if a.cmd == "fetch-prices":
         from . import prices

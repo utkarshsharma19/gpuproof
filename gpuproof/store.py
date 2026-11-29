@@ -212,6 +212,8 @@ class Store:
             self.executescript("ALTER TABLE agents ADD COLUMN IF NOT EXISTS capabilities TEXT")
             self.executescript("ALTER TABLE agents ADD COLUMN IF NOT EXISTS last_seen REAL")
             self.executescript("ALTER TABLE agents ADD COLUMN IF NOT EXISTS last_serve REAL")
+            self.executescript("ALTER TABLE agents ADD COLUMN IF NOT EXISTS last_ip TEXT")
+            self.executescript("ALTER TABLE agents ADD COLUMN IF NOT EXISTS ip_check TEXT")
             self.executescript("ALTER TABLE users ADD COLUMN IF NOT EXISTS stripe_account TEXT")
             return
         have = {r[1] for r in self.db.execute("PRAGMA table_info(rentals)")}
@@ -219,7 +221,7 @@ class Store:
             if col not in have:
                 self.db.execute(f"ALTER TABLE rentals ADD COLUMN {col} {ddl}")
         have = {r[1] for r in self.db.execute("PRAGMA table_info(agents)")}
-        for col, ddl in (("capabilities", "TEXT"), ("last_seen", "REAL"), ("last_serve", "REAL")):
+        for col, ddl in (("capabilities", "TEXT"), ("last_seen", "REAL"), ("last_serve", "REAL"), ("last_ip", "TEXT"), ("ip_check", "TEXT")):
             if col not in have:
                 self.db.execute(f"ALTER TABLE agents ADD COLUMN {col} {ddl}")
         if "stripe_account" not in {r[1] for r in self.db.execute("PRAGMA table_info(users)")}:

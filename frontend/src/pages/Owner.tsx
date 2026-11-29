@@ -482,20 +482,28 @@ const OWN_OPTIONS = [
 
 function OwnershipBox({ a, onChange }: { a: Agent; onChange: () => void }) {
   const cur = (a.meta.ownership as { basis?: string; time?: number } | undefined) ?? {};
-  const hosted = (a.capabilities as { hosted_notebook?: string } | null)?.hosted_notebook;
+  const hosted = a.platform?.block;
+  const review = a.platform?.review;
   const [basis, setBasis] = useState<string>(cur.basis ?? (hosted ? "test" : ""));
   const [ok, setOk] = useState(false);
   const save = useAction(async () => { await api(`/api/owner/agents/${a.agent_id}/ownership`, { basis, confirm: ok }); onChange(); });
   const [edit, setEdit] = useState(!cur.basis);
   if (!edit) {
     const o = OWN_OPTIONS.find(x => x[0] === cur.basis);
-    return <Callout tone={cur.basis === "test" ? "info" : "good"}><b>{o?.[1]}.</b> {cur.basis === "test" ? "Verified, but not listed: nobody can rent or buy it." : "Statement recorded."}{" "}
+    const rv = (a.meta.ownership as { review?: string; review_note?: string } | undefined)?.review;
+    return <Callout tone={cur.basis === "test" ? "info" : rv === "rejected" || hosted ? "bad" : rv === "pending" ? "warn" : "good"}><b>{o?.[1]}.</b>{" "}
+      {cur.basis === "test" ? "Verified, but not listed: nobody can rent or buy it."
+        : hosted ? `But this machine is on ${hosted}, so it cannot be listed.`
+        : rv === "pending" ? "Waiting for an admin to check it (data-centre network)."
+        : rv === "rejected" ? `An admin did not accept it: ${(a.meta.ownership as { review_note?: string }).review_note || "no note"}.`
+        : "Statement recorded."}{" "}
       <button className="linkbtn" onClick={() => setEdit(true)}>Change</button></Callout>;
   }
   return (
     <div className="stack" style={{ gap: 8, marginBottom: 6 }}>
       <div className="section-title" style={{ margin: 0 }}>Can this machine be rented or sold?</div>
-      {hosted && <Callout tone="warn">The agent reports this is a <b>{hosted}</b> machine. It belongs to that provider, whose terms do not allow reselling it, so it can only be a test machine.</Callout>}
+      {hosted && <Callout tone="warn">This machine is on <b>{hosted}</b>. It belongs to that provider, whose terms do not allow reselling it, so it can only be a test machine.</Callout>}
+      {!hosted && review && <Callout tone="info">This machine connects from a <b>{review}</b> data-centre network. That is fine for your own server in a rented rack; an admin will check your statement before it is listed.</Callout>}
       <div className="stack" style={{ gap: 6 }}>{OWN_OPTIONS.map(([k, label, text]) => (
         <label key={k} className="check" style={{ alignItems: "flex-start", opacity: hosted && k !== "test" ? 0.45 : 1 }}>
           <input type="radio" name={`own-${a.agent_id}`} checked={basis === k} disabled={!!hosted && k !== "test"} onChange={() => setBasis(k)} />
