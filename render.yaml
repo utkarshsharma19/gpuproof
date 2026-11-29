@@ -23,3 +23,13 @@ services:
         generateValue: true
       - key: GPUPROOF_RESULT_SEED
         generateValue: true
+      - key: GPUPROOF_TRUST_PROXY   # read the real client address from Render's proxy (IP ownership checks)
+        value: "1"
+      - key: FLOWMIND_API_URL       # e.g. https://flowmind-api.onrender.com (see the FlowMind repo's render.yaml)
+        sync: false
+      - key: FLOWMIND_PLATFORM_TOKEN   # = PLATFORM_ADMIN_TOKEN of flowmind-api
+        sync: false
+      - key: FLOWMIND_MCP_URL       # e.g. https://flowmind-mcp.onrender.com/mcp
+        sync: false
+      - key: FLOWMIND_MCP_TOKEN     # = MCP_AUTH_TOKEN of flowmind-mcp
+        sync: false

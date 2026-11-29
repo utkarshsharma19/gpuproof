@@ -3,7 +3,10 @@ switches) about a machine's network. The data comes from the network, not from G
 or contradict what the agent reports.
 
 Transport: MCP over streamable HTTP (JSON responses). Read-only tools only.
-Config: FLOWMIND_MCP_URL (e.g. http://localhost:8090/mcp). Unset = feature off.
+Config: FLOWMIND_MCP_URL (e.g. https://flowmind-mcp.onrender.com/mcp; unset = feature off),
+        FLOWMIND_MCP_TOKEN (bearer token the hosted MCP server requires).
+Each owner has their own FlowMind tenant; GPUProof sends that owner's read key (X-FlowMind-Key) so the
+MCP server reads only that owner's network data.
 """
 from __future__ import annotations
 
@@ -26,9 +29,14 @@ def url() -> str | None:
 
 
 class Client:
-    def __init__(self, base: str, timeout: float = 15):
+    def __init__(self, base: str, timeout: float = 15, tenant_key: str | None = None):
         self.base = base
-        self.http = httpx.Client(timeout=timeout, headers={"Accept": "application/json, text/event-stream", "Content-Type": "application/json"})
+        h = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+        if os.environ.get("FLOWMIND_MCP_TOKEN"):
+            h["Authorization"] = f"Bearer {os.environ['FLOWMIND_MCP_TOKEN']}"
+        if tenant_key:
+            h["X-FlowMind-Key"] = tenant_key
+        self.http = httpx.Client(timeout=timeout, headers=h)
         self.session = None
         self._id = 0
 
@@ -78,12 +86,12 @@ class Client:
         return {}
 
 
-def witness(ips: list[str], window_minutes: int = 15, base: str | None = None) -> dict:
+def witness(ips: list[str], window_minutes: int = 15, base: str | None = None, tenant_key: str | None = None) -> dict:
     """What the network says about these machine addresses: traffic, top peers, link load, anomalies."""
     base = base or url()
     if not base:
         return {"enabled": False}
-    c = Client(base).init()
+    c = Client(base, tenant_key=tenant_key).init()
     t0 = time.time()
     talkers = c.call("get_top_talkers", window_minutes=window_minutes, limit=50)
     anomalies = c.call("get_recent_anomalies", since_minutes=max(30, window_minutes))
@@ -109,3 +117,22 @@ def witness(ips: list[str], window_minutes: int = 15, base: str | None = None) -
             "anomaly_summary": anomalies.get("plain_summary"),
             "confidence_note": talkers.get("confidence_note"), "protocol_mix": mix,
             "raw_counts": {"talkers": len(rows), "anomalies": len(an)}}
+
+
+def api_url() -> str | None:
+    return os.environ.get("FLOWMIND_API_URL") or None
+
+
+def provision_tenant(slug: str, name: str) -> dict:
+    """Create (or re-key) this owner's FlowMind tenant. Returns tenant_id, edge_key, reader_key."""
+    base, tok = api_url(), os.environ.get("FLOWMIND_PLATFORM_TOKEN", "")
+    if not base or not tok:
+        raise FlowMindError("FlowMind is not configured on this server (FLOWMIND_API_URL / FLOWMIND_PLATFORM_TOKEN).")
+    try:
+        r = httpx.post(base.rstrip("/") + "/platform/tenants", json={"slug": slug, "name": name},
+                       headers={"X-Platform-Token": tok}, timeout=60)
+    except httpx.HTTPError as e:
+        raise FlowMindError(f"FlowMind not reachable: {e}") from e
+    if r.status_code != 200:
+        raise FlowMindError(f"FlowMind refused: HTTP {r.status_code} {r.text[:150]}")
+    return r.json()

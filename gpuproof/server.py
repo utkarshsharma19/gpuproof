@@ -2783,6 +2783,7 @@ def market_prices(scope: str = "verified"):
 # ---------------- what a real GPU needs before it is listed ----------------
 
 AGENT_FRESH_S = 7 * 86400      # telemetry must have arrived within a week
+NETWORK_FRESH_S = 24 * 3600    # FlowMind must have seen the machine on the network within a day
 SERVE_FRESH_S = 15 * 60        # the access agent must have checked in within 15 minutes to take rentals
 
 
@@ -2822,6 +2823,10 @@ def listing_checks(gid: str) -> list[dict] | None:
         c("report", rep is not None and rep["verdict"] != "failing", "Health report, not failing",
           f"AI verdict: {rep['verdict']} ({rep['score']}%)." if rep else "Run the health check (Reports > Analyze my GPUs)."),
         c("terms", g.get("sla_id") and rate > 0, "Price and SLA set", f"{rate:.2f} $/hr under {g.get('sla_id')}." if rate > 0 else "Set a price and an SLA."),
+        *([c("network", (a or {}).get("network_seen") and now - a["network_seen"] < NETWORK_FRESH_S, "Network witness connected (sFlow)",
+             f"FlowMind saw this machine's traffic {int((now - a['network_seen']) / 60)} min ago." if (a or {}).get("network_seen")
+             else "Connect your network under My GPUs > Verified agents: run hsflowd on the machine and the FlowMind edge collector.")]
+          if FM.url() and not g.get("synthetic", True) else []),
         c("access", now - serve < SERVE_FRESH_S, "Access agent online (for rentals)",
           "The serve command checked in within 15 minutes, so renters get real SSH access." if now - serve < SERVE_FRESH_S
           else "Run: sudo python gpuproof_agent.py serve ... on the machine. Without it the GPU can be bought but not rented.", "rent"),
@@ -2857,6 +2862,7 @@ import hashlib as _hashlib
 
 from . import monitor as MON
 from .sla import draft_terms, Terms as SlaTermsModel
+from . import flowmind as FM
 
 MONITOR_EVERY = int(os.environ.get("GPUPROOF_MONITOR_EVERY", "60"))
 
@@ -3245,8 +3251,6 @@ def decide_ownership(aid: str, body: ReviewIn, user=Depends(need("admin"))):
 
 # ---------------- FlowMind: the network's own view of each machine (sFlow via MCP) ----------------
 
-from . import flowmind as FM
-
 _WITNESS_CACHE: dict[str, tuple[float, dict]] = {}
 NETWORK_EVERY = int(os.environ.get("GPUPROOF_NETWORK_EVERY", "300"))
 
@@ -3270,10 +3274,16 @@ def _witness(a: dict, max_age: float = 60) -> dict:
     ips = _machine_ips(a)
     if not ips:
         return {"enabled": True, "error": "No address known for this machine yet; it appears after the agent checks in."}
+    key = _owner_reader_key(a["owner_ref"])
+    if FM.api_url() and not key:
+        return {"enabled": True, "connected": False, "ips": ips,
+                "error": "The owner has not connected this network to FlowMind yet (My GPUs > Verified agents > Connect network)."}
     try:
-        w = FM.witness(ips, window_minutes=15)
+        w = FM.witness(ips, window_minutes=15, tenant_key=key)
     except FM.FlowMindError as e:
         w = {"enabled": True, "error": str(e)[:200], "ips": ips}
+    if w.get("seen"):
+        STORE.q("UPDATE agents SET network_seen=? WHERE agent_id=?", (time.time(), a["agent_id"]))
     _WITNESS_CACHE[a["agent_id"]] = (time.time(), w)
     return w
 
@@ -3323,7 +3333,10 @@ def network_tick() -> int:
     for a in STORE.q("SELECT * FROM agents"):
         gids = [g for g in json.loads(a["gpu_ids"] or "[]") if g in GPUS]
         rentals = {g: _active_rental_for(g) for g in gids}
+        basis = (json.loads(a["meta"]).get("ownership") or {}).get("basis")
         if not any(rentals.values()):
+            if basis in ("own", "lease_allows"):      # keep the listing's network check fresh
+                _witness(a, max_age=NETWORK_EVERY / 2)
             continue
         w = _witness(a, max_age=NETWORK_EVERY / 2)
         fresh = bool(a.get("last_seen") and time.time() - a["last_seen"] < 900)
@@ -3350,3 +3363,51 @@ def _network_loop():
 
 if os.environ.get("GPUPROOF_SCHEDULER", "1") == "1" and NETWORK_EVERY > 0:
     threading.Thread(target=_network_loop, daemon=True, name="network").start()
+
+
+
+# ---------------- owners connect their network to FlowMind (one tenant each) ----------------
+
+def _fernet():
+    import base64
+    from cryptography.fernet import Fernet
+    from .verify import _secret
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(b"flowmind-keys" + _secret(DATA)).digest()))
+
+
+def _owner_reader_key(owner_ref: str) -> str | None:
+    raw = STORE.kv_get(f"flowmind:{owner_ref}")
+    if not raw:
+        return None
+    try:
+        return _fernet().decrypt(json.loads(raw)["reader"].encode()).decode()
+    except Exception:
+        return None
+
+
+@app.get("/api/owner/network")
+def owner_network(user=Depends(need_owner)):
+    raw = STORE.kv_get(f"flowmind:{user['owner_ref']}")
+    info = json.loads(raw) if raw else None
+    machines = [{"agent_id": a["agent_id"], "label": a["label"], "ips": _machine_ips(a),
+                 "network_seen": a.get("network_seen")} for a in STORE.q("SELECT * FROM agents WHERE owner_ref=?", (user["owner_ref"],))]
+    return {"enabled": bool(FM.url()), "configured": bool(FM.api_url()), "connected": bool(info),
+            "tenant": info and info.get("tenant_id"), "connected_at": info and info.get("time"),
+            "api_url": FM.api_url(), "machines": machines}
+
+
+@app.post("/api/owner/network/connect")
+def owner_network_connect(user=Depends(need_owner)):
+    """Create (or re-key) this owner's FlowMind tenant. The edge key is shown once; GPUProof keeps the read key, encrypted."""
+    slug = re.sub(r"[^a-z0-9-]", "-", f"gpuproof-{user['owner_ref']}".lower())[:60]
+    try:
+        t = FM.provision_tenant(slug, f"GPUProof owner {user['owner_ref']}")
+    except FM.FlowMindError as e:
+        raise HTTPException(503, str(e))
+    STORE.kv_set(f"flowmind:{user['owner_ref']}", json.dumps({"tenant_id": t["tenant_id"], "slug": slug, "time": time.time(),
+                                                               "reader": _fernet().encrypt(t["reader_key"].encode()).decode()}))
+    for a in STORE.q("SELECT agent_id FROM agents WHERE owner_ref=?", (user["owner_ref"],)):
+        _WITNESS_CACHE.pop(a["agent_id"], None)
+    STORE.audit(user["id"], "flowmind_connect", tenant=t["tenant_id"])
+    return {"edge_key": t["edge_key"], "tenant": t["tenant_id"], "api_url": FM.api_url(),
+            "note": "Copy this key now. It is shown once; connecting again issues a new key and turns the old one off."}

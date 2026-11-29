@@ -410,3 +410,6 @@ table.tbl { width: 100%; border-collapse: collapse; }
 @media (max-width: 520px) { .lp-rates, .lp-levels { grid-template-columns: 1fr; } }
 
 .market-empty { display: grid; justify-items: center; gap: 10px; text-align: center; padding: 44px 20px; }
+
+.code-block { position: relative; margin: 6px 0 4px; padding: 10px 12px; padding-right: 74px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all; color: var(--text); }
+.code-block .copy { position: absolute; top: 6px; right: 6px; }

@@ -251,11 +251,12 @@ function AgentsView({ onChange }: { onChange: () => void }) {
   const set = (k: keyof typeof m, v: string | number | boolean) => setM(x => ({ ...x, [k]: v }));
   return (
     <div className="stack" style={{ gap: 16 }}>
+      <NetworkConnect />
       <Card title={<span className="row" style={{ gap: 8 }}><BadgeCheck size={16} />How listing works</span>}>
         <div className="stack" style={{ gap: 10 }}>
           <Callout tone="info">Real GPUs can only be listed through the GPUProof agent. It signs every batch of telemetry and chains it to the last one, so nothing can be edited, dropped or replayed afterwards. The platform then checks the numbers for consistency and can send a live GPU challenge.</Callout>
           <ol className="small" style={{ margin: 0, paddingLeft: 20, lineHeight: 1.8 }}>
-            <li><a href="/api/agent/download">Download the agent</a> (one Python file) to the GPU machine. Free Colab or Kaggle GPUs work.</li>
+            <li><a href="/api/agent/download">Download the agent</a> (one Python file) to the GPU machine. Colab or Kaggle work for trying it out, as test machines only.</li>
             <li>Run <code className="mono">python gpuproof_agent.py keygen</code> and paste the public key below.</li>
             <li>Run <code className="mono">python gpuproof_agent.py collect --minutes 60</code>, then upload <code className="mono">gpuproof_batches.jsonl</code>.</li>
             <li>Optional, for level 3: issue a challenge, run <code className="mono">python gpuproof_agent.py challenge challenge.json</code> on the GPU, upload the result.</li>
@@ -525,5 +526,52 @@ function OwnershipBox({ a, onChange }: { a: Agent; onChange: () => void }) {
       <div className="row"><button className="btn primary sm" disabled={!basis || (basis !== "test" && !ok) || save.busy} onClick={() => save.run()}>Save</button></div>
       <ErrorText error={save.error} />
     </div>
+  );
+}
+
+
+interface NetInfo { enabled: boolean; configured: boolean; connected: boolean; tenant: string | null; connected_at: number | null; api_url: string | null;
+  machines: { agent_id: string; label: string; ips: string[]; network_seen: number | null }[] }
+
+/** Owners connect their network to FlowMind so the switches' / hosts' sFlow data can vouch for each machine. */
+function NetworkConnect() {
+  const { data, reload } = useApi<NetInfo>("/api/owner/network");
+  const [key, setKey] = useState<{ edge_key: string; api_url: string } | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  const connect = useAction(async () => { setKey(await api("/api/owner/network/connect", {})); reload(); });
+  if (!data || !data.enabled) return null;
+  const copy = (id: string, t: string) => { navigator.clipboard.writeText(t); setCopied(id); setTimeout(() => setCopied(null), 1500); };
+  const api_ = key?.api_url ?? data.api_url ?? "<FlowMind API URL>";
+  const hsflow = `sflow {\n  collector { ip=<your edge collector's address> udpport=6343 }\n  sampling = 64\n  polling = 10\n  pcap { dev = <your network interface, e.g. eth0> }\n}`;
+  const edge = `git clone https://github.com/utkarshsharma19/SFlow-MCP-Server.git && cd SFlow-MCP-Server/deploy/edge\nFLOWMIND_API_URL=${api_} FLOWMIND_API_KEY=${key?.edge_key ?? "<your edge key>"} docker compose up -d`;
+  const anySeen = data.machines.some(m => m.network_seen && Date.now() / 1000 - m.network_seen < 86400);
+  return (
+    <Card title={<span className="row" style={{ gap: 8 }}><Network size={16} />Network witness (FlowMind)</span>}
+      right={data.connected ? (anySeen ? <Badge tone="good">connected, traffic seen</Badge> : <Badge tone="warn">connected, no traffic yet</Badge>) : <Badge tone="warn">required to list</Badge>}>
+      <div className="stack" style={{ gap: 12 }}>
+        <div className="small muted">To be listed, a machine's traffic must be visible to FlowMind through sFlow, separately from the GPUProof agent. Renters see that the network carries their traffic; outages are measured from both sides. Switch-level sFlow is the strongest proof; host sFlow (hsflowd on the machine) is the minimum.</div>
+        {!data.connected && !key && (
+          <div className="row"><button className="btn primary" disabled={connect.busy || !data.configured} onClick={() => connect.run()}><Network size={14} />Connect network</button>
+            {!data.configured && <span className="small faint">FlowMind is not configured on this server yet.</span>}</div>)}
+        {key && <Callout tone="warn"><b>Your edge key (shown once):</b> <code className="mono" style={{ wordBreak: "break-all" }}>{key.edge_key}</code>{" "}
+          <button className="btn sm" onClick={() => copy("k", key.edge_key)}>{copied === "k" ? "Copied" : "Copy"}</button></Callout>}
+        {(data.connected || key) && (
+          <ol className="small" style={{ margin: 0, paddingLeft: 20, lineHeight: 1.7 }}>
+            <li><b>On a machine at your site</b> (any small Linux box with Docker), start the edge collector. It receives sFlow and sends summaries to FlowMind over HTTPS; nothing is opened to the internet.
+              <pre className="code-block">{edge}<button className="btn sm copy" onClick={() => copy("e", edge)}>{copied === "e" ? "Copied" : "Copy"}</button></pre></li>
+            <li><b>On each GPU machine</b>, install <a href="https://sflow.net/host-sflow-linux-config.php" target="_blank" rel="noopener noreferrer">hsflowd</a> and point it at the edge collector (<span className="mono">/etc/hsflowd.conf</span>), or turn on sFlow on your switch with the same collector address.
+              <pre className="code-block">{hsflow}<button className="btn sm copy" onClick={() => copy("h", hsflow)}>{copied === "h" ? "Copied" : "Copy"}</button></pre></li>
+            <li>Within a few minutes each machine below shows "seen".{data.connected && !key && <> Lost the key? <button className="linkbtn" onClick={() => connect.run()}>Issue a new one</button> (the old one stops working).</>}</li>
+          </ol>)}
+        {data.machines.length > 0 && (
+          <div className="table-wrap"><table className="tbl small">
+            <thead><tr><th>Machine</th><th>Addresses</th><th>Seen on the network</th></tr></thead>
+            <tbody>{data.machines.map(m => (
+              <tr key={m.agent_id}><td>{m.label}</td><td className="mono">{m.ips.join(", ") || "–"}</td>
+                <td>{m.network_seen ? <Badge tone={Date.now() / 1000 - m.network_seen < 86400 ? "good" : "warn"}>{fmtTime(m.network_seen)}</Badge> : <span className="faint">not yet</span>}</td></tr>))}</tbody>
+          </table></div>)}
+        <ErrorText error={connect.error} />
+      </div>
+    </Card>
   );
 }
