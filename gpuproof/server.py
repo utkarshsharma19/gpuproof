@@ -2994,7 +2994,14 @@ def _alert_out(a: dict, user: dict) -> dict:
 def list_alerts(status: str = "open", gpu: str = "", limit: int = 100, user=Depends(need())):
     vis = _visible_gpus(user)
     q = "SELECT * FROM alerts" + (" WHERE status IN ('open','acked')" if status == "open" else "") + " ORDER BY updated DESC LIMIT 500"
-    rows = [a for a in STORE.q(q) if (vis is None or a["gpu_id"] in vis) and (not gpu or a["gpu_id"] == gpu)]
+    my_rentals = {r["id"] for r in STORE.q("SELECT id FROM rentals WHERE renter_id=?", (user["id"],))}
+    def can_see(a):
+        if vis is None:
+            return True
+        if user.get("owner_ref") and a["owner_ref"] == user["owner_ref"]:
+            return True
+        return a["rental_id"] in my_rentals          # renters: only alerts raised during their own rentals
+    rows = [a for a in STORE.q(q) if can_see(a) and (not gpu or a["gpu_id"] == gpu)]
     rows.sort(key=lambda a: (a["status"] == "resolved", -MON.SEV_RANK[a["severity"]], -a["updated"]))
     return {"alerts": [_alert_out(a, user) for a in rows[:max(1, min(limit, 300))]],
             "unread": sum(1 for a in rows if a["status"] != "resolved" and user["id"] not in json.loads(a["acked_by"] or "[]"))}
@@ -3015,11 +3022,12 @@ def ack_alert(alert_id: str, user=Depends(need())):
 
 @app.get("/api/gpus/{gid}/live")
 def gpu_live(gid: str, user=Depends(need())):
-    """Latest readings straight from the newest signed batches, for the live view."""
+    """Latest readings straight from the newest signed batches, for the live view.
+    Renters see it only during their active rental, and only readings from after it started."""
     _gpu(gid)
-    vis = _visible_gpus(user)
-    if vis is not None and gid not in vis:
-        raise HTTPException(403, "Only the owner or a current renter can see live data.")
+    role, rental = _viewer_role(gid, user)
+    if not role:
+        raise HTTPException(403, "Only the owner, an admin, or the current renter can see live data.")
     a = _agent_of_gpu(gid)
     if not a:
         return {"real": False, "points": [], "alerts": []}
@@ -3031,9 +3039,13 @@ def gpu_live(gid: str, user=Depends(need())):
         for s_ in r.samples:
             if _gid_for(a["owner_ref"], s_.gpu) == gid:
                 points.append({"t": s_.t.isoformat(), **{k: s_.metrics.get(k) for k in ("temp_c", "power_w", "util_pct", "ecc_corr_total")}})
-    rental = _active_rental_for(gid)
+    if role == "renter":
+        from datetime import datetime as _dt
+        start = rental["activated"] or time.time()
+        points = [p for p in points if _dt.fromisoformat(p["t"]).timestamp() >= start - 60]
     terms = _terms_for(gid, rental)
-    al = [_alert_out(x, user) for x in STORE.q("SELECT * FROM alerts WHERE gpu_id=? AND status IN ('open','acked')", (gid,))]
+    al = [_alert_out(x, user) for x in STORE.q("SELECT * FROM alerts WHERE gpu_id=? AND status IN ('open','acked')", (gid,))
+          if role != "renter" or x["rental_id"] == rental["id"]]
     return {"real": True, "points": points[-240:], "last_data": a.get("last_seen"), "access_agent": a.get("last_serve"),
             "limit_c": terms.get("max_temp_c"), "alerts": al, "rented": bool(rental)}
 
@@ -3242,16 +3254,41 @@ def _witness(a: dict, max_age: float = 60) -> dict:
     return w
 
 
+def _viewer_role(gid: str, user: dict) -> tuple[str | None, dict | None]:
+    """('admin' | 'owner' | 'renter', active rental). Renters count only while their rental is active."""
+    rental = _active_rental_for(gid)
+    if user["role"] == "admin":
+        return "admin", rental
+    if user.get("owner_ref") and GPUS[gid]["gpu"]["listing"]["owner"] == user["owner_ref"]:
+        return "owner", rental
+    if rental and rental["renter_id"] == user["id"]:
+        return "renter", rental
+    return None, rental
+
+
 @app.get("/api/gpus/{gid}/network")
 def gpu_network(gid: str, user=Depends(need())):
+    """Owner: totals and anomalies; during a rental the renter's peer addresses are hidden.
+    Renter: full detail, only while their rental is active. Admin: everything."""
     _gpu(gid)
-    vis = _visible_gpus(user)
-    if vis is not None and gid not in vis:
-        raise HTTPException(403, "Only the owner or a current renter can see network data.")
+    role, rental = _viewer_role(gid, user)
+    if not role:
+        raise HTTPException(403, "Only the owner, an admin, or the current renter can see network data.")
     a = _agent_of_gpu(gid)
     if not a:
         return {"enabled": bool(FM.url()), "error": "Demo GPU: no machine on a network."}
-    return _witness(a)
+    w = dict(_witness(a))
+    if role == "owner" and rental and w.get("peers"):
+        mine = set(w.get("ips") or [])
+        w["peers"] = [p | {"src": p["src"] if p["src"] in mine else "renter's peer (hidden)",
+                           "dst": p["dst"] if p["dst"] in mine else "renter's peer (hidden)"} for p in w["peers"]]
+        w["privacy_note"] = "The machine is rented: the addresses it talks to are hidden from the owner. Totals and anomalies stay visible."
+    if role == "renter":
+        mins = max(1, int((time.time() - (rental["activated"] or time.time())) / 60))
+        if mins < (w.get("window_minutes") or 15):
+            w["note"] = f"Your rental started {mins} min ago; earlier traffic in this window may not be yours."
+    w["viewer"] = role
+    return w
 
 
 def network_tick() -> int:

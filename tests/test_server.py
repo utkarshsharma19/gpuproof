@@ -531,3 +531,34 @@ def test_host_signals_catch_unnamed_clouds(srv):
     assert r.status_code == 409 and "Amazon ENA" in r.json()["detail"]
     r, ag = case(own_vm | {"default_route_if": "wg0", "default_route_tunnel": True})
     assert r.status_code == 200 and ag["meta"]["ownership"]["review"] == "pending" and "wg0" in ag["platform"]["review"]
+
+
+def test_network_and_live_privacy(srv, monkeypatch):
+    import json
+    """Owner sees totals with the renter's peers hidden; the active renter sees detail; past renters and strangers see nothing."""
+    import time
+    server, TC, _ = srv
+    gid = next(g for g, x in server.GPUS.items() if not x["gpu"].get("synthetic", True))
+    owner_ref = server.GPUS[gid]["gpu"]["listing"]["owner"]
+    a = server._agent_of_gpu(gid)
+    server.STORE.q("UPDATE agents SET last_ip='10.9.9.9' WHERE agent_id=?", (a["agent_id"],))
+    fake = {"enabled": True, "ips": ["10.9.9.9"], "seen": True, "in_bps": 1000, "out_bps": 2000, "window_minutes": 15, "anomalies": [],
+            "peers": [{"src": "10.9.9.9", "dst": "203.0.113.77", "bps": 2000, "protocol": "TCP"}]}
+    monkeypatch.setattr(server, "_witness", lambda a, max_age=60: fake)
+    owner_user = next(u for u in server.STORE.q("SELECT * FROM users WHERE owner_ref=?", (owner_ref,)))
+    server.STORE.create_user("privrent", "renter-pass-p1", "renter"); server.STORE.create_user("oldrent", "renter-pass-p2", "renter")
+    rent, old = login(srv, "privrent", "renter-pass-p1"), login(srv, "oldrent", "renter-pass-p2")
+    ru, ou = server.STORE.get_user_by_name("privrent"), server.STORE.get_user_by_name("oldrent")
+    now = time.time()
+    for rid, uid, status, act, ended in (("rent-priv1", ru["id"], "active", now - 600, None), ("rent-old1", ou["id"], "ended", now - 9000, now - 5000)):
+        server.STORE.q("INSERT INTO rentals(id,gpu_id,owner_ref,renter_id,hours,rate,total,created,gpu_ids,status,activated,ended) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                       (rid, gid, owner_ref, uid, 3, 1.0, 3.0, act, json.dumps([gid]), status, act, ended))
+    w = rent.get(f"/api/gpus/{gid}/network").json()
+    assert w["viewer"] == "renter" and w["peers"][0]["dst"] == "203.0.113.77"
+    assert old.get(f"/api/gpus/{gid}/network").status_code == 403 and old.get(f"/api/gpus/{gid}/live").status_code == 403
+    server.STORE.create_user("ownview", "owner-pass-ov1", "owner", owner_ref)
+    ow = login(srv, "ownview", "owner-pass-ov1").get(f"/api/gpus/{gid}/network").json()
+    assert ow["viewer"] == "owner" and ow["peers"][0]["dst"] == "renter's peer (hidden)" and ow["out_bps"] == 2000 and ow["privacy_note"]
+    server.STORE.q("UPDATE rentals SET status='ended' WHERE id='rent-priv1'")
+    assert rent.get(f"/api/gpus/{gid}/network").status_code == 403          # rental over: no more access
+    assert login(srv, "ownview", "owner-pass-ov1").get(f"/api/gpus/{gid}/network").json()["peers"][0]["dst"] == "203.0.113.77"

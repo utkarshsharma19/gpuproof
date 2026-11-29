@@ -144,7 +144,7 @@ export function LivePanel({ gid }: { gid: string }) {
 interface Witness {
   enabled: boolean; error?: string; ips?: string[]; seen?: boolean; in_bps?: number; out_bps?: number; window_minutes?: number; time?: number;
   peers?: { src: string; dst: string; bps: number; protocol: string; pct?: number }[];
-  anomalies?: Record<string, unknown>[]; anomaly_summary?: string; confidence_note?: string;
+  anomalies?: Record<string, unknown>[]; anomaly_summary?: string; confidence_note?: string; privacy_note?: string; note?: string; viewer?: string;
 }
 const mbps = (b?: number) => b === undefined ? "–" : b >= 1e9 ? `${(b / 1e9).toFixed(2)} Gbit/s` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} Mbit/s` : `${Math.round(b / 1e3)} kbit/s`;
 
@@ -176,6 +176,7 @@ export function NetworkWitness({ gid }: { gid: string }) {
               <tbody>{w.peers.slice(0, 5).map((p, i) => <tr key={i}><td className="mono">{p.src}</td><td className="mono">{p.dst}</td><td>{p.protocol}</td><td className="r num">{mbps(p.bps)}</td></tr>)}</tbody>
             </table></div>)}
           <div className="small muted">{w.anomaly_summary}{w.confidence_note ? ` · ${w.confidence_note}` : ""}</div>
+          {(w.privacy_note || w.note) && <div className="small faint">{w.privacy_note || w.note}</div>}
         </div>)}
     </div>
   );
