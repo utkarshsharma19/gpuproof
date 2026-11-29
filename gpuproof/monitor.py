@@ -14,6 +14,26 @@ SEV_RANK = {"info": 0, "warn": 1, "serious": 2, "critical": 3}
 CRITICAL_XID = {48, 63, 64, 74, 79, 92, 94, 95}
 BATCH_RULES = ("over_temp", "near_temp", "ecc_corrected", "ecc_uncorrected", "xid", "throttle_thermal")
 CLOCK_RULES = ("silent", "access_offline")
+NETWORK_RULES = ("network_anomaly", "network_unseen")
+
+
+def network_findings(w: dict, rented: bool, agent_fresh: bool) -> dict[str, dict]:
+    """From FlowMind's view of the network (sFlow), independent of GPUProof's agent."""
+    out: dict[str, dict] = {}
+    if not w.get("enabled") or w.get("error"):
+        return out
+    if w.get("anomalies"):
+        a = w["anomalies"][0]
+        sev = {"critical": "critical", "high": "serious", "medium": "warn"}.get(str(a.get("severity", "")).lower(), "warn")
+        out["network_anomaly"] = _f(f"Network anomaly seen by FlowMind: {a.get('type') or a.get('anomaly_type') or 'unusual traffic'}", sev,
+                                    str(a.get("summary") or a.get("plain_summary") or a.get("description") or "")[:300] or "See FlowMind for details.",
+                                    {k: a.get(k) for k in ("device", "interface", "severity", "detected_at") if a.get(k)} | {"count": len(w["anomalies"])})
+    if rented and agent_fresh and not w.get("seen"):
+        out["network_unseen"] = _f("The network does not see this machine's traffic", "info",
+                                   f"GPUProof's agent is reporting, but FlowMind saw no traffic to or from {', '.join(w.get('ips', []))} "
+                                   f"in the last {w.get('window_minutes')} minutes. Either the switch does not sample this port, or the "
+                                   "machine is not where its address says.", {"ips": ", ".join(w.get("ips", []))})
+    return out
 
 
 def _f(title, sev, detail, evidence, sla_breach=False):

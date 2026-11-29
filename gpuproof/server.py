@@ -3205,3 +3205,87 @@ def decide_ownership(aid: str, body: ReviewIn, user=Depends(need("admin"))):
     STORE.q("UPDATE agents SET meta=? WHERE agent_id=?", (json.dumps(json.loads(a["meta"]) | {"ownership": own}), aid))
     STORE.audit(user["id"], "ownership_review", agent=aid, approve=body.approve)
     return {"review": own["review"]}
+
+
+# ---------------- FlowMind: the network's own view of each machine (sFlow via MCP) ----------------
+
+from . import flowmind as FM
+
+_WITNESS_CACHE: dict[str, tuple[float, dict]] = {}
+NETWORK_EVERY = int(os.environ.get("GPUPROOF_NETWORK_EVERY", "300"))
+
+
+def _machine_ips(a: dict) -> list[str]:
+    from . import ipowner
+    ips = [a["last_ip"]] if a.get("last_ip") else []
+    meta = json.loads(a["meta"])
+    for h in [meta.get("public_host")] + list(meta.get("network_ips") or []):
+        if h:
+            ips += [h] if re.fullmatch(r"[0-9a-fA-F.:]+", h) else ipowner.resolve(h)
+    return list(dict.fromkeys(ips))[:6]
+
+
+def _witness(a: dict, max_age: float = 60) -> dict:
+    if not FM.url():
+        return {"enabled": False}
+    hit = _WITNESS_CACHE.get(a["agent_id"])
+    if hit and time.time() - hit[0] < max_age:
+        return hit[1]
+    ips = _machine_ips(a)
+    if not ips:
+        return {"enabled": True, "error": "No address known for this machine yet; it appears after the agent checks in."}
+    try:
+        w = FM.witness(ips, window_minutes=15)
+    except FM.FlowMindError as e:
+        w = {"enabled": True, "error": str(e)[:200], "ips": ips}
+    _WITNESS_CACHE[a["agent_id"]] = (time.time(), w)
+    return w
+
+
+@app.get("/api/gpus/{gid}/network")
+def gpu_network(gid: str, user=Depends(need())):
+    _gpu(gid)
+    vis = _visible_gpus(user)
+    if vis is not None and gid not in vis:
+        raise HTTPException(403, "Only the owner or a current renter can see network data.")
+    a = _agent_of_gpu(gid)
+    if not a:
+        return {"enabled": bool(FM.url()), "error": "Demo GPU: no machine on a network."}
+    return _witness(a)
+
+
+def network_tick() -> int:
+    """Every few minutes: ask FlowMind about machines with live rentals; open/resolve network alerts."""
+    if not FM.url():
+        return 0
+    n = 0
+    for a in STORE.q("SELECT * FROM agents"):
+        gids = [g for g in json.loads(a["gpu_ids"] or "[]") if g in GPUS]
+        rentals = {g: _active_rental_for(g) for g in gids}
+        if not any(rentals.values()):
+            continue
+        w = _witness(a, max_age=NETWORK_EVERY / 2)
+        fresh = bool(a.get("last_seen") and time.time() - a["last_seen"] < 900)
+        for gid in gids:
+            found = MON.network_findings(w, bool(rentals[gid]), fresh)
+            if found:
+                terms = _terms_for(gid, rentals[gid])
+                for rule, f in found.items():
+                    _alert_upsert(gid, rule, f, rentals[gid], terms)
+                    n += 1
+            if not w.get("error"):
+                _resolve(gid, [r for r in MON.NETWORK_RULES if r not in found])
+    return n
+
+
+def _network_loop():
+    while True:
+        time.sleep(NETWORK_EVERY)
+        try:
+            network_tick()
+        except Exception as e:
+            print("network tick failed:", e)
+
+
+if os.environ.get("GPUPROOF_SCHEDULER", "1") == "1" and NETWORK_EVERY > 0:
+    threading.Thread(target=_network_loop, daemon=True, name="network").start()

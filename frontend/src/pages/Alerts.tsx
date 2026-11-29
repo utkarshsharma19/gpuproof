@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { AlertOctagon, AlertTriangle, Bell, Bot, Check, CheckCircle2, Info, Radio } from "lucide-react";
+import { AlertOctagon, AlertTriangle, Bell, Bot, Check, CheckCircle2, Info, Network, Radio } from "lucide-react";
 import { api, fmtTime } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { Page } from "../components/Layout";
@@ -130,11 +130,53 @@ export function LivePanel({ gid }: { gid: string }) {
         <LineChart series={[{ name: "Power W", values: d.points.map(p => p.power_w ?? 0) }, { name: "Busy %", values: d.points.map(p => p.util_pct ?? 0) }]}
           fmt={v => v.toFixed(0)} height={150} xLabel={label} ariaLabel="Live power and utilization" />
       </> : <div className="small muted">Waiting for readings…</div>}
+      <NetworkWitness gid={gid} />
       <div>
         <div className="section-title row" style={{ gap: 6 }}><Bell size={13} />Open alerts</div>
         {d.alerts.length === 0 ? <div className="small muted">None. Rules check every new batch and every minute.</div>
           : <div className="stack" style={{ gap: 8 }}>{d.alerts.map(a => <AlertCard key={a.id} a={a} compact />)}</div>}
       </div>
+    </div>
+  );
+}
+
+
+interface Witness {
+  enabled: boolean; error?: string; ips?: string[]; seen?: boolean; in_bps?: number; out_bps?: number; window_minutes?: number; time?: number;
+  peers?: { src: string; dst: string; bps: number; protocol: string; pct?: number }[];
+  anomalies?: Record<string, unknown>[]; anomaly_summary?: string; confidence_note?: string;
+}
+const mbps = (b?: number) => b === undefined ? "–" : b >= 1e9 ? `${(b / 1e9).toFixed(2)} Gbit/s` : b >= 1e6 ? `${(b / 1e6).toFixed(1)} Mbit/s` : `${Math.round(b / 1e3)} kbit/s`;
+
+/** What the network itself (sFlow via FlowMind's MCP server) says about this machine. Independent of our agent. */
+export function NetworkWitness({ gid }: { gid: string }) {
+  const [w, setW] = useState<Witness | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => api<Witness>(`/api/gpus/${encodeURIComponent(gid)}/network`).then(x => alive && setW(x)).catch(() => {});
+    load();
+    const t = setInterval(load, 30000);
+    return () => { alive = false; clearInterval(t); };
+  }, [gid]);
+  if (!w) return null;
+  return (
+    <div>
+      <div className="section-title row" style={{ gap: 6 }}><Network size={13} />Network, seen by FlowMind</div>
+      {!w.enabled ? <div className="small muted">Not connected. With a FlowMind collector on the owner's network, the switches' own traffic data shows here, independent of GPUProof's agent.</div>
+        : w.error ? <div className="small muted">{w.error}</div> : (
+        <div className="stack" style={{ gap: 8 }}>
+          <div className="row small" style={{ gap: 18, flexWrap: "wrap" }}>
+            <span>{w.seen ? <Badge tone="good">seen on the network</Badge> : <Badge tone="warn">not seen</Badge>}</span>
+            <span className="num">In <b>{mbps(w.in_bps)}</b></span><span className="num">Out <b>{mbps(w.out_bps)}</b></span>
+            <span className="faint">last {w.window_minutes} min · {w.ips?.join(", ")}</span>
+          </div>
+          {w.peers && w.peers.length > 0 && (
+            <div className="table-wrap"><table className="tbl small">
+              <thead><tr><th>From</th><th>To</th><th>Protocol</th><th className="r">Rate</th></tr></thead>
+              <tbody>{w.peers.slice(0, 5).map((p, i) => <tr key={i}><td className="mono">{p.src}</td><td className="mono">{p.dst}</td><td>{p.protocol}</td><td className="r num">{mbps(p.bps)}</td></tr>)}</tbody>
+            </table></div>)}
+          <div className="small muted">{w.anomaly_summary}{w.confidence_note ? ` · ${w.confidence_note}` : ""}</div>
+        </div>)}
     </div>
   );
 }
