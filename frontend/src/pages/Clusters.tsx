@@ -76,7 +76,7 @@ export function ClusterPage() {
         <Stat label="All-reduce bandwidth" value={`${c.fabric.measured_busbw_gbps} GB/s`} hint={`${Math.round(r.fabric_ratio * 100)}% of ${c.fabric.expected_busbw_gbps} GB/s expected · ${c.fabric.kind}`} icon={<Network size={14} />} />
         <Stat label="Clean for training" value={`${r.usable_gpus} GPUs`} hint={r.usable_nodes.length ? `nodes ${r.usable_nodes.join(", ")}` : "no fully clean node"} icon={<Timer size={14} />} />
       </div>
-      <Callout tone={r.verdict === "healthy" ? "good" : r.verdict === "watch" ? "warn" : "bad"}>{r.summary}</Callout>
+      <Callout tone={r.verdict === "healthy" ? "good" : r.verdict === "watch" ? "warn" : "bad"}>{r.summary.replace(/^\[MOCK\]\s*/, "")}</Callout>
 
       <div className="grid g2">
         <Card title="Findings">

@@ -36,7 +36,7 @@ export default function Owner() {
         <Stat label="GPUs" value={gpus.length} hint={`${gpus.filter(g => !g.synthetic).length} verified by agent · ${gpus.filter(g => g.current).length} rented now`} icon={<Server size={14} />} />
         <Stat label="Average health" value={avg.length ? <Battery score={avg.reduce((a, g) => a + (g.score ?? 0), 0) / avg.length} /> : "–"} icon={<HeartPulse size={14} />} />
         <Stat label="Rentals" value={gpus.reduce((a, g) => a + g.rentals, 0)} icon={<Activity size={14} />} />
-        <Stat label="Rental income (mock)" value={fmtMoney(income)} icon={<CircleDollarSign size={14} />} />
+        <Stat label="Rental income (test mode)" value={fmtMoney(income)} icon={<CircleDollarSign size={14} />} />
       </div>
       <div className="seg" style={{ alignSelf: "flex-start" }}>
         {views.map(([k, l, Icon]) => <button key={k} className={view === k ? "on" : ""} onClick={() => setParams({ view: k })}><Icon size={14} style={{ verticalAlign: -2, marginRight: 6 }} />{l}</button>)}
@@ -56,8 +56,8 @@ export default function Owner() {
                         {g.current ? <>In use by <b>{g.current.renter}</b>{g.current.state === "awaiting_sla" ? " (SLA pending)" : ""}</> : g.busy ? g.busy : "Idle"}</div>
                     </div>
                     <div className="stack" style={{ gap: 4, alignItems: "flex-end" }}><VerdictBadge v={g.verdict} /><LevelBadge level={g.level} synthetic={g.synthetic} />
-                      {g.listing_checks && (g.listing_checks.every(c => c.ok || c.needed_for === "rent")
-                        ? <span className="badge good">listed</span> : <span className="badge warn">not listed</span>)}</div>
+                      {g.listing_checks && (g.listing_checks.some(c => c.test_machine) ? <span className="badge info">test machine</span>
+                        : g.listing_checks.every(c => c.ok || c.needed_for === "rent") ? <span className="badge good">listed</span> : <span className="badge warn">not listed</span>)}</div>
                   </div>
                 ))}
               </div>}
@@ -457,6 +457,17 @@ export function ListingStatus({ checks }: { checks: ListingCheck[] }) {
   const listed = list.every(c => c.ok);
   const rentable = listed && checks.every(c => c.ok);
   const done = checks.filter(c => c.ok).length;
+  if (checks.some(c => c.test_machine)) {
+    const verified = checks.filter(c => c.key !== "ownership" && c.key !== "access" && c.key !== "terms").every(c => c.ok);
+    return (
+      <div className="card-b" style={{ borderBottom: "1px solid var(--border)" }}>
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <b>Test machine · not listed</b><span className="badge info">{verified ? "verification works" : "verification incomplete"}</span>
+        </div>
+        <div className="small muted" style={{ marginTop: 6 }}>Nobody can rent or buy it. Use it to try the agent, the health report, the challenge and alerts. To list a machine you own, enrol it as a new agent.</div>
+      </div>
+    );
+  }
   return (
     <div className="card-b" style={{ borderBottom: "1px solid var(--border)" }}>
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 10 }}>

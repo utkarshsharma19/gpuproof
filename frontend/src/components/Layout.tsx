@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Activity, Bell, Boxes, Sparkles, FileBarChart, FileSignature, FlaskConical, Handshake, LayoutDashboard, LogIn, LogOut, Scale, Server, ShieldCheck, Store, Timer, Users } from "lucide-react";
+import { Activity, Bell, Boxes, Sparkles, FileBarChart, FileSignature, FlaskConical, Handshake, LayoutDashboard, LogIn, LogOut, Menu, RefreshCw, Scale, Server, ShieldCheck, Store, Timer, Users, X } from "lucide-react";
 import { api, type Meta, type Spend } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
@@ -26,19 +26,26 @@ export function Shell() {
   const { user, logout } = useAuth();
   const nav = useNavigate();
   const loc = useLocation();
-  const [meta, setMeta] = useState<Meta | null>(null);
+  const [, setMeta] = useState<Meta | null>(null);
+  const [navOpen, setNavOpen] = useState(false);
   useEffect(() => { api<Meta>("/api/meta").then(setMeta).catch(() => {}); }, []);
+  useEffect(() => { setNavOpen(false); window.scrollTo(0, 0); }, [loc.pathname]);
   const item = (to: string, label: string, Icon: typeof Store) => (
-    <NavLink to={to} end={to === "/"} className={({ isActive }) => `nav-item ${isActive ? "active" : ""}`}>
+    <NavLink to={to} end={to === "/"} className={({ isActive }) => `nav-item ${isActive || (to === "/market" && loc.pathname === "/" && !!user) ? "active" : ""}`}>
       <Icon size={17} />{label}
     </NavLink>
   );
   return (
-    <div className="shell">
-      <aside className="sidebar">
+    <div className={`shell ${navOpen ? "nav-open" : ""}`}>
+      <div className="mobile-bar">
+        <button className="btn ghost sm" aria-label={navOpen ? "Close menu" : "Open menu"} aria-expanded={navOpen} onClick={() => setNavOpen(o => !o)}>{navOpen ? <X size={18} /> : <Menu size={18} />}</button>
+        <Link to="/" className="logo" style={{ textDecoration: "none", padding: 0 }}><span className="logo-mark"><ShieldCheck size={17} /></span>GPUProof</Link>
+      </div>
+      {navOpen && <div className="nav-scrim" onClick={() => setNavOpen(false)} />}
+      <aside className="sidebar" aria-label="Main navigation">
         <Link to="/" className="logo" style={{ textDecoration: "none" }}><span className="logo-mark"><ShieldCheck size={17} /></span>GPUProof</Link>
         <div className="nav-section">Marketplace</div>
-        {item("/", "GPUs", Store)}
+        {item("/market", "GPUs", Store)}
         {item("/clusters", "Clusters", Boxes)}
         {item("/pools", "Pools", Users)}
         {item("/reports", "Reports", FileBarChart)}
@@ -79,22 +86,26 @@ export function Shell() {
         </div>
       </aside>
       <div className="main">
-        <div className={`notice ${meta?.report_source === "mock" ? "mock" : ""}`}>
-          <FlaskConical size={14} />
-          Prototype. Verified GPUs come from our signed collector; “demo listings” are synthetic. Market rates are real (GetDeploying, CC BY 4.0). Payments are Stripe test mode only: no real money moves.
+        <div className="notice" role="note">
+          <FlaskConical size={13} />
+          <span><b>Test mode.</b> Payments use Stripe test cards, so no real money moves. Listings marked “demo” are sample data.</span>
         </div>
-        <Outlet />
+        <ErrorBoundary key={loc.pathname}><Outlet /></ErrorBoundary>
+        <Footer />
       </div>
     </div>
   );
 }
 
-export function Page({ title, sub, actions, children }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode; children: ReactNode }) {
+export function Page({ title, sub, actions, children, docTitle }: { title: ReactNode; sub?: ReactNode; actions?: ReactNode; children: ReactNode; docTitle?: string }) {
+  const { user } = useAuth();
+  const plain = docTitle ?? (typeof title === "string" ? title : "");
+  useEffect(() => { document.title = plain ? `${plain} · GPUProof` : "GPUProof · Verified used GPUs"; }, [plain]);
   return (
     <>
       <header className="topbar">
-        <div><h1>{title}</h1>{sub && <div className="sub">{sub}</div>}</div>
-        <div className="actions">{actions}<AlertBell /><SpendMeter /></div>
+        <div style={{ minWidth: 0 }}><h1>{title}</h1>{sub && <div className="sub">{sub}</div>}</div>
+        <div className="actions">{actions}<AlertBell />{user?.role === "admin" && <SpendMeter />}</div>
       </header>
       <div className="content">{children}</div>
     </>
@@ -118,5 +129,50 @@ function AlertBell() {
     <Link to="/alerts" className="btn ghost sm bell" aria-label={n ? `${n} unread alerts` : "Alerts"} title="Alerts">
       <Bell size={16} />{n > 0 && <span className="bell-n">{n > 99 ? "99+" : n}</span>}
     </Link>
+  );
+}
+
+
+function Footer() {
+  return (
+    <footer className="site-foot">
+      <div className="row" style={{ gap: 18, flexWrap: "wrap" }}>
+        <span className="row" style={{ gap: 8 }}><span className="logo-mark sm"><ShieldCheck size={12} /></span><b>GPUProof</b></span>
+        <Link to="/legal">Terms &amp; privacy</Link>
+        <Link to="/reports">Reports</Link>
+        <Link to="/market">Market</Link>
+      </div>
+      <div className="small faint">Market rates: GetDeploying, CC BY 4.0. Network ownership: cloud providers' published ranges and IPtoASN (public domain). Health reports are information, not a warranty.</div>
+    </footer>
+  );
+}
+
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) { return { error }; }
+  componentDidCatch(error: Error, info: ErrorInfo) { console.error("Page crashed:", error, info.componentStack); }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div className="content" style={{ paddingTop: 48 }}>
+        <div className="card"><div className="card-b stack" style={{ gap: 10, alignItems: "flex-start" }}>
+          <h2 style={{ margin: 0 }}>Something went wrong on this page</h2>
+          <div className="muted">Nothing was changed. Reload to try again; if it keeps happening, tell us what you clicked.</div>
+          <div className="mono faint small">{this.state.error.message.slice(0, 200)}</div>
+          <button className="btn primary" onClick={() => location.reload()}><RefreshCw size={14} />Reload</button>
+        </div></div>
+      </div>
+    );
+  }
+}
+
+export function NotFound() {
+  return (
+    <Page title="Page not found" sub="The link may be old, or the item was removed.">
+      <div className="card"><div className="card-b stack" style={{ gap: 12, alignItems: "flex-start" }}>
+        <div className="muted">Try one of these:</div>
+        <div className="row"><Link className="btn primary" to="/market">Browse GPUs</Link><Link className="btn" to="/">Home</Link><Link className="btn" to="/dashboard">Dashboard</Link></div>
+      </div></div>
+    </Page>
   );
 }

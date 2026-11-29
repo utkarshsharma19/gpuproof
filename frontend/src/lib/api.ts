@@ -30,7 +30,7 @@ export interface MarketRate {
   slug: string; as_of: string; on_demand: PricePoint; spot: PricePoint | null; change_12w_pct: number | null;
   series: PricePoint[]; spot_series: PricePoint[]; source: PriceSource;
 }
-export interface ListingCheck { key: string; ok: boolean; label: string; detail: string; needed_for: "list" | "rent" }
+export interface ListingCheck { key: string; ok: boolean; label: string; detail: string; needed_for: "list" | "rent"; test_machine?: boolean }
 export interface GpuDetail {
   id: string; model: string; age_months: number; power_on_hours: number; market: MarketRate | null; listing_checks: ListingCheck[] | null;
   listing: { buy_usd: number; rent_per_hr: number; owner: string; region: string };

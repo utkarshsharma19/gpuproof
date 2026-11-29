@@ -141,7 +141,7 @@ function OwnerControls({ r, onChange }: { r: RentalFull; onChange: (r: RentalFul
     <Card title="Owner view">
       <div className="stack" style={{ gap: 12 }}>
         <Callout tone="info">You see usage, health, incidents and network rules for this rental. The renter's access details and keys stay private to them.</Callout>
-        <div className="small muted">Started {fmtTime(r.activated)} · booked {r.hours} h · earning {fmtMoney(r.rate_per_hr, true)}/hr (mock)</div>
+        <div className="small muted">Started {fmtTime(r.activated)} · booked {r.hours} h · earning {fmtMoney(r.rate_per_hr, true)}/hr (test mode)</div>
         {r.state !== "ended" && (
           <div className="stack">
             <label className="field"><span>End this rental (reason is shown to the renter)</span>

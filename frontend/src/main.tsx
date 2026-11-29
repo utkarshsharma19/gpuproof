@@ -20,6 +20,17 @@ import { PoolList, PoolNew, PoolPage } from "./pages/Pools";
 import Reports from "./pages/Reports";
 import Advisor from "./pages/Advisor";
 import Alerts from "./pages/Alerts";
+import Landing from "./pages/Landing";
+import { NotFound } from "./components/Layout";
+import { useSearchParams } from "react-router-dom";
+
+/** Visitors get the landing page; signed-in people and shared GPU links (?gpu=) go straight to the market. */
+function Home() {
+  const { user, loading } = useAuth();
+  const [params] = useSearchParams();
+  if (loading) return <div className="content"><Skeleton /></div>;
+  return user || params.get("gpu") ? <Market /> : <Landing />;
+}
 
 function RequireRole({ roles, owner, children }: { roles?: Role[]; owner?: boolean; children: ReactNode }) {
   const { user, loading } = useAuth();
@@ -38,7 +49,8 @@ createRoot(document.getElementById("root")!).render(
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route element={<Shell />}>
-            <Route path="/" element={<Market />} />
+            <Route path="/" element={<Home />} />
+            <Route path="/market" element={<Market />} />
             <Route path="/legal" element={<Legal />} />
             <Route path="/clusters" element={<ClusterList />} />
             <Route path="/clusters/:id" element={<ClusterPage />} />
@@ -56,7 +68,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="/sla" element={<RequireRole><SlaPage /></RequireRole>} />
             <Route path="/owner" element={<RequireRole owner><Owner /></RequireRole>} />
             <Route path="/admin" element={<RequireRole roles={["admin"]}><Admin /></RequireRole>} />
-            <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<NotFound />} />
           </Route>
         </Routes>
       </BrowserRouter>

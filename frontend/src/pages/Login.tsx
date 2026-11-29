@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ShieldCheck } from "lucide-react";
 import { api } from "../lib/api";
@@ -13,8 +13,9 @@ export default function Login() {
   const [params] = useSearchParams();
   const nav = useNavigate();
   const { refresh } = useAuth();
-  const [mode, setMode] = useState<"login" | "signup">("login");
-  const [f, setF] = useState({ username: "", password: "", role: "renter", accept: false });
+  const [mode, setMode] = useState<"login" | "signup">(params.get("mode") === "signup" ? "signup" : "login");
+  const [f, setF] = useState({ username: "", password: "", role: params.get("role") === "owner" ? "owner" : "renter", accept: false });
+  useEffect(() => { document.title = `${mode === "signup" ? "Create account" : "Log in"} · GPUProof`; }, [mode]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

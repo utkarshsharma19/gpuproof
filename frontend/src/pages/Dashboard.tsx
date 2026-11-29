@@ -24,7 +24,7 @@ export default function Dashboard() {
         {user.role === "owner"
           ? <Stat label="GPUs listed" value={owned.data?.gpus.length ?? "–"} icon={<Server size={14} />} />
           : <Stat label="Active rentals" value={R.length} icon={<Timer size={14} />} />}
-        <Stat label={user.role === "owner" ? "Rental income (mock)" : "Total spent (mock)"} value={fmtMoney(total)} icon={<CircleDollarSign size={14} />} />
+        <Stat label={user.role === "owner" ? "Rental income (test mode)" : "Total spent (test mode)"} value={fmtMoney(total)} icon={<CircleDollarSign size={14} />} />
         <Stat label="SLAs waiting for you" value={mineToSign.length} icon={<FileSignature size={14} />} hint={mineToSign.length ? <Link to={`/sla?id=${mineToSign[0].id}`}>Review the next one</Link> : "All signed"} />
         <Stat label="SLAs in breach" value={breaches.length} icon={<AlertTriangle size={14} />} hint="From the last check of each SLA" />
       </div>

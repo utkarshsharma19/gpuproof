@@ -11,7 +11,7 @@ export function HealthSummary({ report }: { report: Report }) {
       <Battery score={report.score} size="lg" />
       <div className="stack" style={{ gap: 6 }}>
         <div className="row"><VerdictBadge v={report.verdict} />
-          {report.model_source && <span className="tag">{report.model_source === "ember" ? "Muse Ember" : "mock model"}</span>}</div>
+          {report.model_source && <span className="tag" title="Which AI model wrote this report">{report.model_source === "ember" ? "Muse Ember" : report.model_source === "mock" ? "example analysis" : report.model_source.replace("openai/", "OpenAI ")}</span>}</div>
         <div className="small muted">Good for: {report.fit_for.length ? report.fit_for.join(", ") : "nothing — do not use for real work"}</div>
       </div>
     </div>
@@ -24,7 +24,7 @@ export function HealthReport({ report, gpu }: { report: Report | null; gpu: GpuD
   return (
     <div className="stack" style={{ gap: 14 }}>
       <HealthSummary report={report} />
-      <p style={{ margin: 0, fontSize: 15 }}>{report.summary}</p>
+      <p style={{ margin: 0, fontSize: 15 }}>{report.summary.replace(/^\[MOCK\]\s*/, "")}</p>
       {so && so.agree !== null && (
         <Callout tone={so.agree ? "good" : "warn"}>
           <b>Second opinion {so.agree ? "agrees" : `disagrees — suggests ${so.suggested_verdict}`}.</b> {so.reason}

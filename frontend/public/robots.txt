@@ -1,0 +1,9 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /dashboard
+Disallow: /owner
+Disallow: /admin
+Disallow: /rentals
+Disallow: /deals
+Disallow: /sla

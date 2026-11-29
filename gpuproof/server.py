@@ -260,7 +260,7 @@ def _model_error(e: Exception):
 # ---------------- pages (React build in web/dist) ----------------
 
 DIST = WEB / "dist"
-PAGES = ["/reports", "/advisor", "/alerts", "/", "/login", "/dashboard", "/owner", "/sla", "/legal", "/admin", "/clusters", "/clusters/{x}",
+PAGES = ["/reports", "/advisor", "/alerts", "/market", "/", "/login", "/dashboard", "/owner", "/sla", "/legal", "/admin", "/clusters", "/clusters/{x}",
          "/rentals", "/rentals/{x}", "/deals", "/deals/{x}", "/pools", "/pools/{x}"]
 
 
@@ -273,6 +273,27 @@ def _spa(x: str | None = None):
 
 for _path in PAGES:
     app.add_api_route(_path, _spa, methods=["GET"], include_in_schema=False)
+
+
+@app.get("/favicon.svg", include_in_schema=False)
+@app.get("/robots.txt", include_in_schema=False)
+def public_file(request: Request):
+    p = DIST / request.url.path.lstrip("/")
+    if not p.is_file():
+        raise HTTPException(404)
+    return FileResponse(p, headers={"Cache-Control": "public, max-age=86400"})
+
+
+from starlette.exceptions import HTTPException as _StarletteHTTP
+
+
+@app.exception_handler(_StarletteHTTP)
+async def _not_found_page(request: Request, exc: _StarletteHTTP):
+    """Unknown pages get the app's own 'page not found' screen (status 404); API errors stay JSON."""
+    if exc.status_code == 404 and request.method == "GET" and not request.url.path.startswith("/api/") \
+            and "text/html" in request.headers.get("accept", "") and (DIST / "index.html").exists():
+        return FileResponse(DIST / "index.html", status_code=404)
+    return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=getattr(exc, "headers", None))
 
 
 @app.get("/assets/{name}")
@@ -2743,6 +2764,9 @@ def market_prices(scope: str = "verified"):
     """Real advertised cloud rental rates for the GPU models listed here (GetDeploying, CC BY 4.0)."""
     scoped = _scoped_rows(scope)
     models = sorted({r["model"] for r in scoped})
+    if not models:   # nothing listed in this view yet: still show real rates for the common models
+        from .synth import MODELS as _COMMON
+        models = sorted(_COMMON)
     out = []
     for m in models:
         x = prices.market(m, weeks=12)
@@ -2789,7 +2813,7 @@ def listing_checks(gid: str) -> list[dict] | None:
         own_detail = (f"An admin is checking that it is your own hardware: {review}."
                       if (own or {}).get("review") != "rejected" else f"An admin did not accept the ownership statement: {(own or {}).get('review_note', '')}")
     return [
-        c("ownership", own_ok, "Owner may rent or sell this machine", own_detail),
+        c("ownership", own_ok, "Owner may rent or sell this machine", own_detail) | {"test_machine": basis == "test"},
         c("agent", a is not None, "GPUProof agent installed", "The machine was enrolled with its own signing key." if a else "Enroll the machine under My GPUs > Verified agents."),
         c("signed", lvl >= 1, "Signed live telemetry (L1)", f"{batches} signed batches received." if lvl >= 1 else "Run the agent's collect command with --push."),
         c("consistent", lvl >= 2, "Consistency checks pass (L2)", "Signals, timing and chain checks passed." if lvl >= 2 else "Collect at least 3 batches; every check must pass."),

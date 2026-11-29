@@ -20,7 +20,8 @@ interface Resp {
 }
 interface Job { id: string; total: number; done: number; failed: number; errors: string[]; status: string; model: string }
 
-const modelName = (m: string | null) => !m ? "–" : m === "mock" ? "offline mock" : m.includes("ember") ? "Muse Ember" : m.replace("openai/", "OpenAI ");
+const modelName = (m: string | null) => !m || m === "unknown" ? "demo" : m === "mock" ? "demo" : m.includes("ember") ? "Muse Ember" : m.replace("openai/", "OpenAI ");
+const clean = (t: string | null) => t ? t.replace(/^\[MOCK\]\s*/, "") : t;
 
 export default function Reports() {
   const { user } = useAuth();
@@ -53,8 +54,10 @@ export default function Reports() {
         <div className="grid g4">
           <Stat label="GPUs" value={s.gpus} hint={`${s.real} with real collector data`} icon={<FileBarChart size={14} />} />
           <Stat label="Average health" value={<Battery score={s.avg_score} />} hint={Object.entries(s.by_verdict).map(([k, v]) => `${v} ${k}`).join(" · ")} />
-          <Stat label="Data trust" value={Object.entries(s.by_level).sort().map(([k, v]) => `${k}: ${v}`).join("  ")} hint="L2+ = signed and consistent" />
-          <Stat label="Analyzed by" value={Object.entries(s.by_ai_model).map(([k, v]) => `${modelName(k)} ${v}`).join(" · ") || "–"} hint={`${s.stale} need re-analysis · ${s.second_opinion_disagrees} second-opinion disagreements`} icon={<Bot size={14} />} />
+          <Stat label="Verified (L2 or higher)" value={Object.entries(s.by_level).filter(([k]) => /^L[234]/.test(k)).reduce((a, [, v]) => a + v, 0)}
+            hint={Object.entries(s.by_level).sort().map(([k, v]) => `${k} ${v}`).join(" · ")} />
+          <Stat label="AI reports" value={Object.entries(s.by_ai_model).filter(([k]) => k !== "mock" && k !== "unknown").reduce((a, [, v]) => a + v, 0)}
+            hint={`${Object.entries(s.by_ai_model).map(([k, v]) => `${modelName(k)} ${v}`).join(" · ")} · ${s.stale} need re-analysis`} icon={<Bot size={14} />} />
         </div>
       )}
       {scope === "mine" && user?.owner_ref && (
@@ -92,7 +95,7 @@ export default function Reports() {
                 <td><LevelBadge level={r.level} synthetic={r.synthetic} /></td>
                 <td><Battery score={r.score} /></td>
                 <td><VerdictBadge v={r.verdict} />{r.stale && <Badge tone="warn">new data</Badge>}</td>
-                <td style={{ whiteSpace: "normal", maxWidth: 420 }} className="small">{r.summary ?? <span className="faint">Not analyzed yet</span>}</td>
+                <td style={{ whiteSpace: "normal", minWidth: 280, maxWidth: 460 }} className="small">{clean(r.summary) ?? <span className="faint">Not analyzed yet</span>}</td>
                 <td className="small">{modelName(r.model_source)}</td>
                 <td className="small muted">{r.analyzed_at ? fmtTime(r.analyzed_at) : "–"}</td>
               </tr>

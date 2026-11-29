@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Flag, ShoppingCart, Timer, X } from "lucide-react";
+import { Flag, ShieldCheck, ShoppingCart, Timer, X } from "lucide-react";
 import { api, fmtMoney, fmtPct, type PriceSource, type Deal, type GpuDetail, type ListingRow, type Meta, type RentalFull } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useAction, useApi } from "../lib/hooks";
@@ -93,7 +93,15 @@ export default function Market() {
           </table>
           {loading && rows.length === 0 && <div className="card-b"><Skeleton rows={6} /></div>}
           {!loading && rows.length === 0 && (filters.scope === "verified"
-            ? <Empty title="No verified GPUs match">Only GPUs set up through GPUProof are listed: agent installed, signed telemetry that passes every check, a health report, and a price and SLA. <Link to="/owner?view=agents">List your GPU</Link> or look at the <button className="linkbtn" onClick={() => f("scope", "demo")}>demo listings</button>.</Empty>
+            ? <div className="market-empty">
+                <div className="lp-ico" style={{ margin: "0 auto" }}><ShieldCheck size={18} /></div>
+                <b>No verified GPUs {filters.verdict || filters.model || filters.fit_for ? "match these filters" : "are listed yet"}</b>
+                <div className="small muted" style={{ maxWidth: 520 }}>A GPU is listed only after its owner installs the GPUProof agent, its signed data passes every check, it has a health report, and the owner confirms they own it.</div>
+                <div className="row" style={{ justifyContent: "center", flexWrap: "wrap" }}>
+                  <button className="btn primary" onClick={() => f("scope", "demo")}>See demo listings</button>
+                  <Link className="btn" to="/login?mode=signup&role=owner&next=/owner">List your GPU</Link>
+                </div>
+              </div>
             : <Empty title="No GPUs match these filters" />)}
         </div>
         {rows.length < total && <div className="card-b" style={{ textAlign: "center" }}><button className="btn" onClick={() => load(rows.length)}>Show more</button></div>}
@@ -140,7 +148,7 @@ function GpuDrawer({ id, mode, onClose }: { id: string; mode: Mode; onClose: () 
           <>
             <div className="drawer-s"><div className="section-title">Health report</div><HealthReport report={g.report} gpu={g} /></div>
             <div className="drawer-s">
-              <div className="section-title">{isRent ? "Rent" : "Buy"} · mock, no payment</div>
+              <div className="section-title">{isRent ? "Rent" : "Buy"} · test mode</div>
               {!user ? <Callout tone="info"><Link to={`/login?next=/`}>Log in</Link> to {isRent ? "rent" : "make an offer on"} this GPU.</Callout>
                 : user.owner_ref === g.listing.owner ? <Callout tone="info">This is your GPU. Manage it under <Link to="/owner">My GPUs</Link>.</Callout>
                 : isRent ? (user.role !== "renter" ? <Callout tone="info">Renting needs a renter account.</Callout> : (
