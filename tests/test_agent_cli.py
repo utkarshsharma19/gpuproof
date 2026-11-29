@@ -56,3 +56,25 @@ def test_agent_keygen_collect_verify(tmp_path):
     more = (tmp_path / "gpuproof_batches.jsonl").read_text().splitlines()[len(lines):]
     assert more and verify_chain(more, pub, expect_seq=r["last_seq"], expect_prev=r["last_hash"])["ok"]
     assert key["agent_id"].startswith("agt-")
+
+
+def test_rented_platform_detection(monkeypatch, tmp_path):
+    """Cloud and notebook machines are recognised; a plain VM is not flagged."""
+    from gpuproof import agentkit as ak
+    for var, _ in ak.CLOUD_ENV:
+        monkeypatch.delenv(var, raising=False)
+    files = {}
+    monkeypatch.setattr(ak, "_read", lambda p: files.get(p.rsplit("/", 1)[-1], ""))
+    monkeypatch.setattr(ak.Path, "exists", lambda self: False)
+    assert ak.rented_platform() is None
+    files.update(sys_vendor="QEMU", product_name="Standard PC (Q35 + ICH9, 2009)")      # an owner's own VM
+    assert ak.rented_platform() is None
+    files.update(sys_vendor="Amazon EC2", product_name="p4d.24xlarge")
+    assert ak.rented_platform() == "AWS"
+    files.update(sys_vendor="Microsoft Corporation", product_name="Virtual Machine")
+    assert ak.rented_platform() == "Microsoft Azure"
+    files.update(sys_vendor="Google", product_name="Google Compute Engine")
+    assert ak.rented_platform() == "Google Cloud"
+    files.clear()
+    monkeypatch.setenv("RUNPOD_POD_ID", "abc123")
+    assert ak.rented_platform() == "RunPod"

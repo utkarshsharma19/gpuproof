@@ -2736,7 +2736,7 @@ def listing_checks(gid: str) -> list[dict] | None:
     own = json.loads(a["meta"]).get("ownership") if a else None
     basis = (own or {}).get("basis")
     own_ok = basis in ("own", "lease_allows")
-    own_detail = {"own": "Owner confirmed they own this machine.", "lease_allows": "Owner confirmed their lease allows renting it out.",
+    own_detail = {"own": "Owner confirmed they own this machine.", "lease_allows": "Owner confirmed they lease this physical hardware and the contract allows renting it out.",
                   "test": "Marked as a test machine: verified, but it cannot be rented or bought."}.get(basis,
                   "Confirm under My GPUs > Verified agents that you own this machine or are allowed to rent it out.")
     return [
@@ -2996,7 +2996,7 @@ class OwnershipIn(BaseModel):
 
 OWNERSHIP_TEXT = {
     "own": "I own this machine and its GPUs, and I am allowed to rent them out or sell them.",
-    "lease_allows": "I lease this machine, and my lease or provider terms allow me to rent it out to others.",
+    "lease_allows": "I lease or finance this physical hardware (it is not a cloud server), and my contract allows me to rent it out to others.",
     "test": "This is a test machine. It must not be rented or sold.",
 }
 
@@ -3009,8 +3009,8 @@ def set_ownership(aid: str, body: OwnershipIn, user=Depends(need_owner)):
         if not body.confirm:
             raise HTTPException(422, "Tick the box to confirm the statement.")
         if caps.get("hosted_notebook"):
-            raise HTTPException(409, f"The agent reports this machine runs in {caps['hosted_notebook']}. Hosted notebooks belong to their "
-                                     "provider and cannot be rented or sold. It can only be a test machine.")
+            raise HTTPException(409, f"The agent reports this machine is a {caps['hosted_notebook']} machine. It belongs to that provider, "
+                                     "whose terms do not allow reselling it, so it can only be a test machine.")
     meta = json.loads(a["meta"]) | {"ownership": {"basis": body.basis, "statement": OWNERSHIP_TEXT[body.basis],
                                                   "by": user["id"], "time": time.time()}}
     STORE.q("UPDATE agents SET meta=? WHERE agent_id=?", (json.dumps(meta), aid))

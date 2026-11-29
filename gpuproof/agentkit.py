@@ -519,6 +519,36 @@ def _read(path: str) -> str:
         return ""
 
 
+CLOUD_DMI = [  # (substring in DMI vendor/product/asset fields, provider)
+    ("amazon ec2", "AWS"), ("amazon", "AWS"), ("google compute engine", "Google Cloud"), ("google", "Google Cloud"),
+    ("oraclecloud", "Oracle Cloud"), ("alibaba cloud", "Alibaba Cloud"), ("digitalocean", "DigitalOcean"),
+    ("hetzner", "Hetzner Cloud"), ("linode", "Linode / Akamai"), ("vultr", "Vultr"), ("ovh", "OVHcloud"),
+    ("scaleway", "Scaleway"), ("tencent cloud", "Tencent Cloud"), ("openstack nova", "an OpenStack cloud"),
+]
+CLOUD_ENV = [("RUNPOD_POD_ID", "RunPod"), ("VAST_CONTAINERLABEL", "Vast.ai"), ("PAPERSPACE_FQDN", "Paperspace"),
+             ("PAPERSPACE_CLUSTER_ID", "Paperspace"), ("LIGHTNING_CLOUD_PROJECT_ID", "Lightning AI"),
+             ("MODAL_TASK_ID", "Modal"), ("COLAB_RELEASE_TAG", "Google Colab"), ("COLAB_GPU", "Google Colab"),
+             ("KAGGLE_KERNEL_RUN_TYPE", "Kaggle"), ("SAGEMAKER_INTERNAL_IMAGE_URI", "SageMaker Studio Lab")]
+
+
+def rented_platform() -> str | None:
+    """Name of the cloud or notebook service this machine belongs to, if it clearly is one. Such machines are the
+    provider's, not the owner's, and provider terms do not allow reselling them, so they can only be test machines.
+    A plain virtual machine is NOT flagged: owners run their own VMs, and level 4 itself runs in one."""
+    for var, name in CLOUD_ENV:
+        if os.environ.get(var):
+            return name
+    if Path("/opt/google/colab").exists():
+        return "Google Colab"
+    dmi = " ".join(_read(f"/sys/class/dmi/id/{f}") for f in ("sys_vendor", "product_name", "bios_vendor", "board_vendor", "chassis_asset_tag")).lower()
+    if "microsoft corporation" in dmi and "virtual machine" in dmi:
+        return "Microsoft Azure"
+    for key, name in CLOUD_DMI:
+        if key in dmi:
+            return name
+    return None
+
+
 def capabilities() -> dict:
     """What protection this machine supports and uses. Read-only."""
     cpuinfo = _read("/proc/cpuinfo")
@@ -543,10 +573,7 @@ def capabilities() -> dict:
             cc_on = "ON" in cc.stdout.upper()
     except (OSError, subprocess.TimeoutExpired):
         pass
-    hosted = next((name for name, hit in (
-        ("Google Colab", bool(os.environ.get("COLAB_RELEASE_TAG") or os.environ.get("COLAB_GPU") or Path("/opt/google/colab").exists())),
-        ("Kaggle", bool(os.environ.get("KAGGLE_KERNEL_RUN_TYPE"))),
-        ("SageMaker Studio Lab", bool(os.environ.get("SAGEMAKER_INTERNAL_IMAGE_URI")))) if hit), None)
+    hosted = rented_platform()
     return {"hosted_notebook": hosted, "cpu_vendor": vendor, "host_snp": host_snp, "host_tdx": host_tdx, "in_confidential_vm": in_cvm,
             "cvm_provider": provider, "gpus": gpus, "gpu_cc_capable": bool(gpus) and all(CC_GPU_RE.search(g) for g in gpus),
             "gpu_cc_mode_on": cc_on, "kernel": _read("/proc/sys/kernel/osrelease"), "checked": int(time.time())}

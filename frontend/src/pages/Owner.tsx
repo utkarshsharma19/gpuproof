@@ -476,8 +476,8 @@ export function ListingStatus({ checks }: { checks: ListingCheck[] }) {
 
 const OWN_OPTIONS = [
   ["own", "I own this machine", "I own this machine and its GPUs, and I am allowed to rent them out or sell them."],
-  ["lease_allows", "I lease it, and my lease allows renting it out", "I lease this machine, and my lease or provider terms allow me to rent it out to others."],
-  ["test", "Test machine only", "This is a test machine. It must not be rented or sold. (Use this for Colab, Kaggle, or any machine you do not control.)"],
+  ["lease_allows", "I lease this physical hardware, and the contract allows renting it out", "I lease or finance this physical hardware (it is not a cloud server), and my contract allows me to rent it out to others."],
+  ["test", "Test machine only", "This is a test machine. It must not be rented or sold. Use this for cloud servers (AWS, Google Cloud, Azure, RunPod, Vast.ai…), Colab, Kaggle, or any machine you do not own."],
 ] as const;
 
 function OwnershipBox({ a, onChange }: { a: Agent; onChange: () => void }) {
@@ -495,7 +495,7 @@ function OwnershipBox({ a, onChange }: { a: Agent; onChange: () => void }) {
   return (
     <div className="stack" style={{ gap: 8, marginBottom: 6 }}>
       <div className="section-title" style={{ margin: 0 }}>Can this machine be rented or sold?</div>
-      {hosted && <Callout tone="warn">The agent reports this runs in <b>{hosted}</b>. Hosted notebooks belong to their provider, so it can only be a test machine.</Callout>}
+      {hosted && <Callout tone="warn">The agent reports this is a <b>{hosted}</b> machine. It belongs to that provider, whose terms do not allow reselling it, so it can only be a test machine.</Callout>}
       <div className="stack" style={{ gap: 6 }}>{OWN_OPTIONS.map(([k, label, text]) => (
         <label key={k} className="check" style={{ alignItems: "flex-start", opacity: hosted && k !== "test" ? 0.45 : 1 }}>
           <input type="radio" name={`own-${a.agent_id}`} checked={basis === k} disabled={!!hosted && k !== "test"} onChange={() => setBasis(k)} />
