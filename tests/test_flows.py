@@ -286,3 +286,17 @@ def test_sla_document_templates_clauses_pdf(app):
     up = next(f for f in chk["result"]["findings"] if f["term"] == "uptime_pct")
     assert up["measured"] and up["status"] == "breach" and "90" in up["text"] and chk["result"]["credit_pct"] >= 50
     assert login("alice", "alice-pass-123").get(f"/api/slas/{sla['id']}/pdf").status_code == 404   # not her agreement
+
+
+def test_old_sla_terms_get_new_defaults(app):
+    """Agreements saved before templates/clauses existed must still open (the SLA page crashed on them)."""
+    import json
+    server, login, clusters = app
+    bob = login("bob", "bob-pass-123")
+    s = bob.get("/api/slas").json()[0]
+    old = {k: v for k, v in s["terms"].items() if k not in ("template", "credit_tiers", "downtime_unit_min", "claim_days",
+                                                            "replacement_hours", "maintenance_notice_hours", "maintenance_max_hours_month", "clauses")}
+    server.STORE.q("UPDATE slas SET terms=? WHERE id=?", (json.dumps(old), s["id"]))
+    got = bob.get(f"/api/slas/{s['id']}").json()["terms"]
+    assert got["clauses"] == [] and got["credit_tiers"] and got["claim_days"] == 30
+    assert bob.get(f"/api/slas/{s['id']}/document").status_code == 200

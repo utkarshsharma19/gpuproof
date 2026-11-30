@@ -24,7 +24,7 @@ const fmt = (v: unknown) => typeof v === "number" ? String(+v.toFixed(3)) : Stri
 /** Build the ordered sections from local terms, so every keystroke shows in the document. */
 function buildSections(L: Library, t: Terms) {
   const out: (SecT & { clause?: number })[] = [...L.sections.base];
-  t.clauses.forEach((c, i) => {
+  (t.clauses ?? []).forEach((c, i) => {
     const base = L.clauses[c.key] ?? L.clauses.custom;
     out.push({ id: `clause-${i}`, title: c.title || base.title, template: base.text.replace(/\{([a-z0-9_]+)\}/g, (_, p) => `{c${i}.${p}}`), clause: i });
   });
@@ -32,7 +32,7 @@ function buildSections(L: Library, t: Terms) {
 }
 
 function tiersText(t: Terms) {
-  const tiers = [...t.credit_tiers].sort((a, b) => b[0] - a[0]);
+  const tiers = [...(t.credit_tiers ?? [])].sort((a, b) => b[0] - a[0]);
   return tiers.map(([below, credit], i) => `below ${fmt(below)}%${tiers[i + 1] ? ` (down to ${fmt(tiers[i + 1][0])}%)` : ""}: ${fmt(credit)}% credit`).join("; ") || "no uptime credits";
 }
 

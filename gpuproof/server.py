@@ -1573,7 +1573,7 @@ def _sla_out(s: dict) -> dict:
     renter = STORE.get_user(s["renter_id"])
     return {"id": s["id"], "rental": s["rental_id"], "gpu": s["gpu_id"],
             "gpu_model": x.get("gpu", {}).get("model"), "owner": s["owner_ref"],
-            "renter": renter["username"] if renter else "?", "terms": json.loads(s["terms"]),
+            "renter": renter["username"] if renter else "?", "terms": Terms(**json.loads(s["terms"])).model_dump(),   # older SLAs get the new fields' defaults
             "terms_hash": s["terms_hash"], "owner_signed": s["owner_signed"],
             "renter_signed": s["renter_signed"], "status": s["status"],
             "health": {"verdict": rep["verdict"], "score": rep["score"]} if rep else None,

@@ -186,7 +186,7 @@ function GpuDrawer({ id, mode, onClose }: { id: string; mode: Mode; onClose: () 
               </div>
               <div className="callout">{g.sla_text}</div>
             </div>
-            {g.market && <div className="drawer-s"><RealRate g={g} ask={g.listing.rent_per_hr} /></div>}
+            {g.market && <div className="drawer-s"><RealRate g={g} ask={s?.last ?? g.listing.rent_per_hr} /></div>}
             <div className="drawer-s">
               <div className="section-title">Simulated price · 30 days</div>
               <LineChart series={[{ name: "Price", values: g.series[mode] }]} fmt={v => fmtMoney(v, isRent)} height={200}
