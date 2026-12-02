@@ -13,10 +13,14 @@ services:
         sync: false
       - key: STRIPE_PUBLISHABLE_KEY
         sync: false
-      - key: COMPARE_API_KEY       # Groq key for the free test model
+      - key: MODEL_API_KEY         # Meta Model API key (Muse Ember, the main model)
         sync: false
       - key: GPUPROOF_AI
-        value: groq
+        value: ember
+      - key: GPUPROOF_LIVE          # 1 = really call Ember; the $8 budget guard still applies
+        value: "1"
+      - key: COMPARE_API_KEY       # Groq key, used only for the side-by-side comparison
+        sync: false
       - key: COMPARE_MODEL
         value: openai/gpt-oss-20b
       - key: GPUPROOF_SERVER_SECRET

@@ -37,6 +37,8 @@ def main(argv=None):
     s.add_argument("--no-second-opinion", action="store_true")
     s.add_argument("--mock", action="store_true", help="force the offline mock")
     s.add_argument("--live", action="store_true", help="really call Muse Ember (costs money)")
+    s.add_argument("--sample", type=int, metavar="N",
+                   help="scan N random GPUs into a fresh file (data/verdicts_sample.jsonl) and score them; for demos")
     s.add_argument("--compare", action="store_true",
                    help="use the comparison model (COMPARE_* in .env) instead of Ember")
     e = sub.add_parser("eval", help="score verdicts against hidden truth")
@@ -144,6 +146,21 @@ def main(argv=None):
         if not client.is_mock and a.limit is None:
             print("Full live run. Make sure a --limit 20 smoke test passed first.")
         print(f"budget limit ${budget.limit:.2f}, spent so far ${budget.spent:.4f}")
+        if a.sample:
+            import random
+            from .agent import evaluate, load_verdicts
+            out = DATA / "verdicts_sample.jsonl"
+            out.unlink(missing_ok=True)
+            pick = random.sample(load_fleet(FLEET), a.sample)
+            before = budget.spent
+            stats = scan(client, pick, out, None, a.workers, not a.no_second_opinion)
+            ev = evaluate(pick, load_verdicts(out))
+            print(f"\n{ev['parsed_ok']} GPUs in {stats['seconds']} s for ${budget.spent - before:.4f} "
+                  f"(${(budget.spent - before) / max(ev['parsed_ok'], 1):.5f} per GPU)")
+            print(f"exact verdict {ev['exact_verdict_pct']}%  fault recall {ev['fault_recall_pct']}%  "
+                  f"false alarms {ev['false_alarm_pct']}%")
+            print(f"cited values checked {ev['evidence_checked']}, removed by code {ev['evidence_dropped']}")
+            return
         stats = scan(client, load_fleet(FLEET), verdicts_path(client.is_mock), a.limit,
                      a.workers, not a.no_second_opinion)
         print(json.dumps(stats, indent=2))

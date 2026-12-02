@@ -59,7 +59,7 @@ sla_age: age_months > warranty months -> watch.
 Return JSON only: {"agree":true,"reason":"one short sentence","suggested_verdict":"healthy|watch|risky|failing"}"""
 
 ANALYZE_MAX_TOKENS = 1400
-SECOND_MAX_TOKENS = 500
+SECOND_MAX_TOKENS = 1500
 
 
 # ---------- evidence check ----------
@@ -215,8 +215,14 @@ def get_second_opinion(client, g: dict, report: dict) -> dict:
                         for i in report["issues"]]}
     user = render_for_model(g) + "\n\nFirst report:\n" + json.dumps(first)
     try:
-        reply = client.chat("second_opinion", SECOND_SYSTEM, user, SECOND_MAX_TOKENS)
-        raw = parse_json(reply.text)
+        for attempt in range(2):     # one retry with more room if the answer was cut off
+            reply = client.chat("second_opinion", SECOND_SYSTEM, user, SECOND_MAX_TOKENS + attempt * 1000)
+            try:
+                raw = parse_json(reply.text)
+                break
+            except (ValueError, json.JSONDecodeError):
+                if attempt:
+                    raise
         sv = str(raw.get("suggested_verdict", report["verdict"])).lower()
         if sv not in VERDICTS:
             sv = report["verdict"]

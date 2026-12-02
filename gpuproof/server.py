@@ -2591,7 +2591,7 @@ def gpu_protection(gid: str):
 
 from .advisor import ACTIONS as ADVISOR_ACTIONS, MAX_DOC as ADVISOR_MAX_DOC, advise as advisor_advise, validate as advisor_validate
 from .readiness import METADATA_IP, RISKY_PORTS
-from .netpolicy import PUBLIC_IP, decide as np_decide
+from .netpolicy import decide as np_decide, open_to_internet
 
 
 def _advisor_facts(user: dict) -> dict:
@@ -2611,7 +2611,7 @@ def _advisor_facts(user: dict) -> dict:
         x = GPUS[gid]; rep = x["report"]; g = x["gpu"]
         rules = effective_policy(_owner_rules(gid), [])["rules"]
         for p, name in RISKY_PORTS.items():
-            if np_decide(rules, {"direction": "inbound", "proto": "tcp", "port": p, "ip": PUBLIC_IP})[0] == "accept":
+            if open_to_internet(rules, p):
                 open_world.add(name)
         if np_decide(rules, {"direction": "outbound", "proto": "tcp", "port": 80, "ip": METADATA_IP})[0] == "accept":
             meta_open = True

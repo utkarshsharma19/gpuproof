@@ -175,7 +175,7 @@ def explain(client, terms: Terms, g: dict, result: dict, render) -> dict:
             "\n\nFindings (computed by code, final):\n" +
             json.dumps([{k: f[k] for k in ("term", "status", "text")} for f in result["findings"]]) +
             f"\nService credit: {result['credit_pct']}%")
-    reply = client.chat("sla_explain", EXPLAIN_SYSTEM, user, 700)
+    reply = client.chat("sla_explain", EXPLAIN_SYSTEM, user, 2500)
     raw = parse_json(reply.text)
     fake = {"verdict": "healthy", "issues": [{"evidence": raw.get("evidence") or []}], "sla": {}}
     verify_evidence(fake, g)

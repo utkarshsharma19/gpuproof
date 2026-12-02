@@ -168,11 +168,27 @@ class EmberClient:
         self.reasoning_effort = reasoning_effort
         self.max_wait = float(os.environ.get("GPUPROOF_AI_MAX_WAIT", "30"))  # seconds; scans can raise it
         self.tracer = Tracer(TRACE_DIR / trace_name)
+        # Ember allows 60 requests a minute per key (x-ratelimit-limit-requests). Pace below it so a
+        # big scan runs steadily instead of hitting 429s. GPUPROOF_RPM=0 turns pacing off.
+        rpm = float(os.environ.get("GPUPROOF_RPM", "55" if model == MODEL_ID else "0"))
+        self._gap = 60.0 / rpm if rpm > 0 else 0.0
+        self._pace_lock = threading.Lock()
+        self._next_slot = 0.0
         self.http = httpx.Client(base_url=base_url, timeout=timeout,
                                  headers={"Authorization": f"Bearer {api_key}"})
         # Section 11 item 1: turned off automatically if the API rejects them.
         self.send_effort = True
         self.send_json_mode = True
+
+    def _pace(self) -> None:
+        if not self._gap:
+            return
+        with self._pace_lock:
+            now = time.monotonic()
+            slot = max(now, self._next_slot)
+            self._next_slot = slot + self._gap
+        if slot > now:
+            time.sleep(slot - now)
 
     def _body(self, system: str, user: str, max_tokens: int) -> dict:
         body = {"model": self.model,
@@ -192,6 +208,7 @@ class EmberClient:
         worst = usage_cost(est_in, max_tokens, prices=self.prices)
         last_err = None
         for attempt in range(8):
+            self._pace()
             held = self.budget.reserve(worst)
             try:
                 r = self.http.post("/chat/completions", json=self._body(system, user, max_tokens))
@@ -279,12 +296,13 @@ def live_enabled() -> bool:
 
 def make_ai_client(budget: Budget | None = None):
     """Model for the app's AI features (rules, SLA and readiness analysis), chosen by GPUPROOF_AI:
-         mock   (default) offline, free
-         groq   OpenAI's open gpt-oss-120b on Groq's free tier (COMPARE_API_KEY), for testing now
+         ember  (default) Muse Ember, the main model. Needs MODEL_API_KEY and GPUPROOF_LIVE=1;
+                without them it falls back to the offline mock, so nothing is spent by accident
+         mock   offline, free
+         groq   OpenAI's open gpt-oss on Groq's free tier (COMPARE_API_KEY), comparison only
          openai OpenAI API (OPENAI_API_KEY, OPENAI_MODEL, OPENAI_PRICE="in,cached,out" USD per 1M)
-         ember  Muse Ember, only with GPUPROOF_LIVE=1 (the final choice)
     """
-    which = os.environ.get("GPUPROOF_AI", "mock").lower()
+    which = os.environ.get("GPUPROOF_AI", "ember").lower()
     if which == "groq":
         return make_compare_client()
     if which == "openai":

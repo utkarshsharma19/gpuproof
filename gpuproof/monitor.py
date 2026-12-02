@@ -110,6 +110,6 @@ def explain(client, alert: dict, terms: dict | None, context: dict) -> dict:
     from .llm import parse_json
     user = json.dumps({"alert": {k: alert[k] for k in ("title", "severity", "detail", "evidence", "rule")},
                        "sla_terms": terms, "context": context})[:8000]
-    r = client.chat("alert", SYSTEM, user, 500)
+    r = client.chat("alert", SYSTEM, user, 2000)
     d = parse_json(r.text)
     return {k: str(d.get(k, ""))[:400] for k in ("explanation", "sla_impact", "action", "audience_owner", "audience_renter")}

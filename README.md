@@ -5,8 +5,10 @@
 Buying or renting a used GPU today is a gamble: you can't easily tell whether a card runs hot, is losing memory, or keeps dropping off the bus, and GPU marketplaces mostly promise nothing. GPUProof fixes the trust problem with three things:
 
 1. **Signed data from the machine itself.** A small agent on the owner's machine reads `nvidia-smi`, signs every batch with the machine's own key, and chains it to the last one, so nothing can be edited, dropped or replayed.
-2. **An AI health report that can't make numbers up.** The AI (Meta Muse Ember in the final version; an OpenAI open-weight model through Groq for testing) reads the data and writes a verdict. **Code checks every number it cites against the raw readings**, and removes anything that doesn't match.
+2. **An AI health report that can't make numbers up.** Meta Muse Ember, the app's main model, reads the data and writes a verdict. **Code checks every number it cites against the raw readings**, and removes anything that doesn't match.
 3. **Agreements measured from the same data.** Uptime, temperature limits and service credits in each rental's SLA are measured from the signed data, the alert records, and the network's own view of the machine (sFlow, through FlowMind).
+
+> **Muse Ember Hackathon:** what Ember did and what it cost is in **[docs/EMBER_REPORT.md](docs/EMBER_REPORT.md)**; the rules checklist, what was built during the hackathon, and the demo script are in [docs/SUBMISSION.md](docs/SUBMISSION.md).
 
 > **Status: working prototype in test mode.** Payments use Stripe **test** keys only (live keys are refused in code), so no real money moves. Listings marked "demo" are synthetic sample data. Market rates are real. Real GPUs are listed only after passing every check below.
 
@@ -14,6 +16,7 @@ Buying or renting a used GPU today is a gamble: you can't easily tell whether a 
 
 ## Contents
 
+- [Screenshots](#screenshots)
 - [How it works](#how-it-works)
 - [What makes a listing trustworthy](#what-makes-a-listing-trustworthy)
 - [Network witness (FlowMind)](#network-witness-flowmind)
@@ -32,6 +35,21 @@ Buying or renting a used GPU today is a gamble: you can't easily tell whether a 
 - [Known limits](#known-limits)
 
 The full per-user technical and UI flows, data inventory and security model are in [docs/SYSTEM_FLOWS.md](docs/SYSTEM_FLOWS.md).
+
+---
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Landing](docs/screenshots/01-landing.png) Landing page for visitors | ![Market](docs/screenshots/02-market.png) Market: demo listings and real cloud rates |
+| ![Health report](docs/screenshots/03-health-report.png) Muse Ember health report; each cited reading checked by code | ![Evidence dropped](docs/screenshots/04-evidence-dropped.png) Code removed 2 citations that did not match; the second opinion disagrees, shown openly |
+| ![Rental](docs/screenshots/05-rental.png) Renter's rental: access, GPUs, readiness check | ![SLA](docs/screenshots/06-sla-document.png) SLA document, measured from the same data |
+| ![Alert](docs/screenshots/07-renter-alert.png) Live alert explained by Ember for owner and renter | ![Owner fleet](docs/screenshots/08-owner-fleet.png) Owner's fleet with health per GPU |
+| ![Network security](docs/screenshots/09-owner-network-security.png) Owner's network rules in plain English | ![Advisor](docs/screenshots/10-ai-advisor.png) AI advisor reads the owner's setup and proposes settings |
+| ![Cluster](docs/screenshots/11-cluster.png) Cluster view, node by node | ![Admin](docs/screenshots/12-admin-spend.png) Admin: audit log and Ember spend |
+
+Screenshots are regenerated with `python scripts/screenshots.py` (needs `pip install playwright` and the demo accounts).
 
 ---
 
@@ -84,6 +102,8 @@ The owner page shows a checklist; a GPU appears in the market only when every st
 ---
 
 ## Network witness (FlowMind)
+
+> FlowMind is the author's earlier open-source project (started April 2026) and is used here as a dependency. The hackathon changes to it are only on its branch `fix/local-stack-sflow-rt`; GPUProof's side of the integration was built during the hackathon.
 
 GPUProof's agent runs on the owner's machine, so in principle the owner controls it. [FlowMind](https://github.com/utkarshsharma19/SFlow-MCP-Server) adds a second, independent view: sFlow from the hosts (`hsflowd`) or, better, from the switches themselves.
 
@@ -154,7 +174,7 @@ The firewall is the effective policy of the owner's security rules (always win) 
 
 ## How the AI is used
 
-Provider switch: `GPUPROOF_AI=mock | groq | openai | ember`. Muse Ember runs only with `--live` or `GPUPROOF_LIVE=1`.
+**Muse Ember (`muse-ember-1.0`) is the main model** for every task below (`GPUPROOF_AI=ember`, the default). It is called only when `MODEL_API_KEY` is set and `GPUPROOF_LIVE=1`; otherwise the free offline mock answers, so tests and local work never spend money. `groq` and `openai` exist only for side-by-side comparison. The client paces itself to 55 requests a minute (Ember allows 60 per key).
 
 | Task | When | What code does around it |
 |---|---|---|
@@ -170,10 +190,22 @@ Provider switch: `GPUPROOF_AI=mock | groq | openai | ember`. Muse Ember runs onl
 
 ### Cost and accuracy
 
-_Filled in after the live Ember run._
+<!-- ember-numbers:start -->
+Full details, per-task breakdown and limits: [docs/EMBER_REPORT.md](docs/EMBER_REPORT.md).
 
 | Measure | Value |
 |---|---|
+| GPUs scanned by Ember | 2,352 of 2,352 |
+| Cost per GPU (incl. second opinions) | $0.00045 |
+| Total Ember spend, all features | $1.1093 of $10 (3,405 calls) |
+| Exact verdict / within one level | 99.6% / 100.0% |
+| Fault recall / false alarms | 100.0% / 0.1% |
+| Cited values dropped by code | 42 of 1,638 |
+| Unverified evidence shown to users | 0.0% (enforced in code) |
+| Network-rule parsing (40 labelled cases) | 100.0% exact |
+<!-- ember-numbers:end -->
+
+---|---|
 | GPUs scanned | |
 | Total Ember spend | |
 | Fault recall | |
@@ -269,7 +301,8 @@ Free Render services sleep after 15 minutes idle; the first request wakes them (
 |---|---|
 | `DATABASE_URL` | Postgres (Neon) when hosted; SQLite `data/app.db` otherwise (`GPUPROOF_DB` overrides) |
 | `GPUPROOF_SERVER_SECRET`, `GPUPROOF_RESULT_SEED` | Signing/encryption secrets (generated on Render) |
-| `GPUPROOF_AI`, `COMPARE_API_KEY`, `COMPARE_MODEL`, `OPENAI_API_KEY`, `MODEL_API_KEY`, `GPUPROOF_LIVE` | AI provider and keys; Ember only when live |
+| `GPUPROOF_AI` (default `ember`), `MODEL_API_KEY`, `GPUPROOF_LIVE`, `GPUPROOF_RPM`, `GPUPROOF_BUDGET_USD` | Main model (Muse Ember), live switch, pacing, budget guard |
+| `COMPARE_API_KEY`, `COMPARE_MODEL`, `OPENAI_API_KEY` | Comparison models only |
 | `GPUPROOF_BUDGET_USD` | Hard AI spend limit (default 8) |
 | `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET`, `GPUPROOF_PUBLIC_URL`, `GPUPROOF_PLATFORM_FEE_PCT` | Payments (test mode only) |
 | `FLOWMIND_API_URL`, `FLOWMIND_PLATFORM_TOKEN`, `FLOWMIND_MCP_URL`, `FLOWMIND_MCP_TOKEN` | Network witness |

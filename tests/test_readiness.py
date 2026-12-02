@@ -61,3 +61,12 @@ def test_rental_network_test_states():
     c = run_checks(base)
     assert st(c, "SLA signed by both sides") == "fail" and st(c, "rules proven in sandbox") == "warn"
     assert st(c, "owner security rules set") == "warn"
+
+
+def test_office_range_containing_a_probe_is_not_open_to_internet():
+    from gpuproof.netpolicy import open_to_internet
+    office = [{"id": "r1", "party": "renter", "action": "allow", "direction": "inbound", "protocol": "tcp",
+               "ports": "8888", "peer": {"type": "cidr", "value": "198.51.100.0/24"}, "source_text": "office"}]
+    world = [dict(office[0], peer={"type": "any", "value": "any"})]
+    assert not open_to_internet(office, 8888)
+    assert open_to_internet(world, 8888)

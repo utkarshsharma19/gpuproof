@@ -275,6 +275,8 @@ Return JSON only: {"rules":[{"action":"allow|deny","direction":"inbound|outbound
 Common ports: ssh 22, http 80, https 443, jupyter 8888, rdp 3389, ping = icmp.
 "block", "no", "never" mean deny. "inbound" = traffic coming to the server; "outbound" = leaving it.
 A single IP is a cidr with /32. A domain name is a host. If no peer is named, use any.
+If ports are named but no protocol is, the protocol is tcp (except dns 53 and wireguard, which are udp).
+Use "any" protocol only when no port and no protocol are named.
 One rule per instruction. Do not invent rules the text does not ask for."""
 
 EXPLAIN_SYSTEM = """You explain network rule conflicts on a rented GPU server to non-experts.
@@ -295,7 +297,7 @@ def parse_rules(client, party: str, text: str) -> list[Rule]:
     err = None
     for attempt in range(2):
         prompt = user if attempt == 0 else f"{user}\n\nYour last answer was invalid: {err}. Fix it."
-        reply = client.chat("parse_rules", PARSE_SYSTEM, prompt, 900)
+        reply = client.chat("parse_rules", PARSE_SYSTEM, prompt, 2000)
         try:
             raw = parse_json(reply.text)
             items = raw["rules"] if isinstance(raw, dict) else raw
@@ -319,7 +321,7 @@ def explain_conflicts(client, conflicts: list[dict]) -> list[dict]:
     fallback = "The renter asked to allow traffic that the owner blocks. The owner's rule wins."
     try:
         reply = client.chat("explain_conflicts", EXPLAIN_SYSTEM,
-                            "Conflicts:" + json.dumps(items), 300 + 150 * len(items))
+                            "Conflicts:" + json.dumps(items), 1500 + 300 * len(items))
         got = {int(e["index"]): e for e in parse_json(reply.text).get("explanations", [])}
     except Exception:
         got = {}

@@ -13,7 +13,7 @@ import time
 import ipaddress
 
 from .llm import parse_json
-from .netpolicy import PUBLIC_IP, decide
+from .netpolicy import PUBLIC_IP, decide, open_to_internet
 
 RISKY_PORTS = {22: "SSH", 3389: "RDP", 8888: "Jupyter", 5900: "VNC", 6379: "Redis", 2375: "Docker API", 9090: "admin UI"}
 METADATA_IP = "169.254.169.254"
@@ -23,7 +23,7 @@ ACCESS_PORTS = {22: "SSH", 8888: "Jupyter"}
 def security_checks(out: list, rules: list[dict], scope: dict | None, renter_rules: list[dict]) -> None:
     """Evaluate the real effective firewall with the same simulator the Docker sandbox is checked against."""
     pkt = lambda d, port, ip, proto="tcp": {"direction": d, "proto": proto, "port": port, "ip": ip}
-    open_world = [f"{name} ({p})" for p, name in RISKY_PORTS.items() if decide(rules, pkt("inbound", p, PUBLIC_IP))[0] == "accept"]
+    open_world = [f"{name} ({p})" for p, name in RISKY_PORTS.items() if open_to_internet(rules, p)]
     _c(out, "security", "nothing sensitive open to the internet", "fail" if open_world else "pass",
        f"Open to anyone on the internet: {', '.join(open_world)}." if open_world else "No admin or access port is open to the whole internet.",
        "Allow these ports only from named networks." if open_world else "")
@@ -256,7 +256,7 @@ def analyze(client, intent: str, checks: list[dict]) -> dict:
     items = [{k: c[k] for k in ("area", "check", "status", "detail", "fix")} for c in checks if c["status"] != "pass"]
     if not items:
         return {"summary": f"Everything checked is in order for this {intent}.", "actions": [], "source": "code"}
-    reply = client.chat("readiness", ANALYSIS_SYSTEM, json.dumps({"intent": intent, "verdict": v, "problems": items}), 600)
+    reply = client.chat("readiness", ANALYSIS_SYSTEM, json.dumps({"intent": intent, "verdict": v, "problems": items}), 2000)
     raw = parse_json(reply.text)
     acts = [str(a)[:200] for a in (raw.get("actions") or [])][:3]
     return {"summary": str(raw.get("summary", ""))[:600], "actions": acts, "source": "mock" if client.is_mock else getattr(client, "model", "ember")}

@@ -16,6 +16,9 @@ import re
 from .rules import parse_ports
 
 PUBLIC_IP = "198.51.100.77"  # documentation range: stands in for "anywhere on the internet"
+# "Open to the internet" is judged from several unrelated addresses, so a rule that allows one
+# specific network (which may happen to contain one probe address) is not mistaken for "anyone".
+INTERNET_PROBES = ("198.51.100.77", "203.0.113.77", "192.0.2.77", "100.100.100.100")
 _SAFE = re.compile(r"[^A-Za-z0-9_.-]")
 
 
@@ -100,6 +103,12 @@ def _match(r: dict, pkt: dict) -> bool:
         if ip.version != net.version or ip not in net:
             return False
     return True
+
+
+def open_to_internet(policy_rules: list[dict], port: int, proto: str = "tcp") -> bool:
+    """True only if every probe address on the internet would be let in on this port."""
+    return all(decide(policy_rules, {"direction": "inbound", "proto": proto, "port": port, "ip": ip})[0] == "accept"
+               for ip in INTERNET_PROBES)
 
 
 def decide(policy_rules: list[dict], pkt: dict) -> tuple[str, str]:
