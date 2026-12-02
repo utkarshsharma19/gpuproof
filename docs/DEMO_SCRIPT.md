@@ -56,7 +56,7 @@ The private copy of this script with them filled in is `data/DEMO_SCRIPT_PRIVATE
 ## The script
 
 ### 0:00–0:15 · The problem (Window G: landing)
-> "Buying or renting a used GPU is a gamble. You can't tell if a card runs hot, is losing memory, or keeps falling off the bus. GPUProof makes a GPU's health provable, and Meta's Muse Ember reads every single card."
+> "Hi, I'm [your name], and this is GPUProof. Buying or renting a used GPU is a gamble: you can't tell if a card runs hot, is losing memory, or keeps falling off the bus. GPUProof makes a GPU's health provable, and Meta's Muse Ember reads every single card."
 
 *Scroll slowly down to "Real cloud rates, this week".*
 
@@ -98,7 +98,7 @@ The private copy of this script with them filled in is `data/DEMO_SCRIPT_PRIVATE
 > "The same checks scale up to clusters: node-by-node health and fabric bandwidth, so you can rent 16 GPUs as one training cluster."
 
 ### 2:52–3:00 · Spend and honesty (Tab T: EMBER_REPORT.md)
-> "Every Ember call is traced. Total spend: about a dollar fifteen of the ten-dollar budget, with a hard stop at eight. Network monitoring uses FlowMind, my earlier open-source project. Everything else was built for this hackathon. That's GPUProof."
+> "Every Ember call is traced. Total spend: about a dollar fifteen of the ten-dollar budget, with a hard stop at eight. Network monitoring uses FlowMind, my earlier open-source project. Everything else was built for this hackathon. That's GPUProof. Thank you for watching."
 
 ---
 
