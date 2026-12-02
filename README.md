@@ -8,6 +8,8 @@ Buying or renting a used GPU today is a gamble: you can't easily tell whether a 
 2. **An AI health report that can't make numbers up.** Meta Muse Ember, the app's main model, reads the data and writes a verdict. **Code checks every number it cites against the raw readings**, and removes anything that doesn't match.
 3. **Agreements measured from the same data.** Uptime, temperature limits and service credits in each rental's SLA are measured from the signed data, the alert records, and the network's own view of the machine (sFlow, through FlowMind).
 
+> **Demo video (3 min):** https://www.loom.com/share/1497d7ab6bc64c219f3877087ea9227d
+
 > **Muse Ember Hackathon:** what Ember did and what it cost is in **[docs/EMBER_REPORT.md](docs/EMBER_REPORT.md)**; the rules checklist, what was built during the hackathon, and the demo script are in [docs/SUBMISSION.md](docs/SUBMISSION.md).
 
 > **Status: working prototype in test mode.** Payments use Stripe **test** keys only (live keys are refused in code), so no real money moves. Listings marked "demo" are synthetic sample data. Market rates are real. Real GPUs are listed only after passing every check below.
@@ -198,8 +200,8 @@ Full details, per-task breakdown and limits: [docs/EMBER_REPORT.md](docs/EMBER_R
 | Measure | Value |
 |---|---|
 | GPUs scanned by Ember | 2,352 of 2,352 |
-| Cost per GPU (incl. second opinions) | $0.00046 |
-| Total Ember spend, all features | $1.7447 of $10 (4,746 calls) |
+| Cost per GPU (incl. second opinions) | $0.00048 |
+| Total Ember spend, all features | $1.7922 of $10 (4,873 calls) |
 | Exact verdict / within one level | 99.6% / 100.0% |
 | Fault recall / false alarms | 100.0% / 0.1% |
 | Cited values dropped by code | 42 of 1,638 |

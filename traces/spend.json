@@ -1,25 +1,25 @@
 {
-  "spent_usd": 1.74470862,
-  "calls": 4746,
-  "prompt_tokens": 4244901,
-  "completion_tokens": 2946467,
-  "cached_tokens": 1593912,
+  "spent_usd": 1.79217455,
+  "calls": 4873,
+  "prompt_tokens": 4356802,
+  "completion_tokens": 3023116,
+  "cached_tokens": 1615252,
   "by_task": {
     "analyze": {
-      "calls": 2456,
-      "usd": 0.84924536
+      "calls": 2537,
+      "usd": 0.88087988
     },
     "second_opinion": {
-      "calls": 874,
-      "usd": 0.24065594
+      "calls": 904,
+      "usd": 0.249007
     },
     "parse_rules": {
-      "calls": 107,
-      "usd": 0.0230735
+      "calls": 110,
+      "usd": 0.023973
     },
     "explain_conflicts": {
-      "calls": 11,
-      "usd": 0.00255986
+      "calls": 13,
+      "usd": 0.00308236
     },
     "sla_explain": {
       "calls": 30,
@@ -30,24 +30,24 @@
       "usd": 0.00590285
     },
     "readiness": {
-      "calls": 18,
-      "usd": 0.00600168
+      "calls": 23,
+      "usd": 0.00769798
     },
     "advisor": {
-      "calls": 6,
-      "usd": 0.0093446
+      "calls": 8,
+      "usd": 0.01187671
     },
     "evidence_probe": {
       "calls": 1,
       "usd": 0.0003905
     },
     "evidence_read": {
-      "calls": 613,
-      "usd": 0.30119596
+      "calls": 615,
+      "usd": 0.30223256
     },
     "evidence_skeptic": {
-      "calls": 612,
-      "usd": 0.29145714
+      "calls": 614,
+      "usd": 0.29225048
     },
     "evidence_history": {
       "calls": 1,

@@ -1,12 +1,12 @@
 # Muse Ember report: how GPUProof used $10
 
-_Generated 2026-12-02 15:35 by `eval/make_report.py` from `traces/trace.jsonl`, `traces/spend.json`, `data/verdicts.jsonl` (a copy is in the repo as `eval/verdicts_ember.jsonl.gz`) and `eval/results_app.json`. Every number below is computed from those files._
+_Generated 2026-12-02 16:28 by `eval/make_report.py` from `traces/trace.jsonl`, `traces/spend.json`, `data/verdicts.jsonl` (a copy is in the repo as `eval/verdicts_ember.jsonl.gz`) and `eval/results_app.json`. Every number below is computed from those files._
 
 ## Summary
 
-- **Total Ember spend: $1.7447 of the $10 credit** (17.45%). The app's own guard stops all calls at $8.00.
-- **4,746 billed Ember calls**, 4,244,901 input tokens (1,593,912 cached), 2,946,467 output tokens.
-- **2,352 GPUs** got a full health report, at **$0.00046 per GPU** including second opinions. That is $0.46 per 1,000 GPUs, or about $1,390 a month to re-check 100,000 GPUs every day.
+- **Total Ember spend: $1.7922 of the $10 credit** (17.92%). The app's own guard stops all calls at $8.00.
+- **4,873 billed Ember calls**, 4,356,802 input tokens (1,615,252 cached), 3,023,116 output tokens.
+- **2,352 GPUs** got a full health report, at **$0.00048 per GPU** including second opinions. That is $0.48 per 1,000 GPUs, or about $1,441 a month to re-check 100,000 GPUs every day.
 - **Accuracy against hidden ground truth:** exact verdict 99.6%, within one level 100.0%, fault recall 100.0%, false alarms on healthy cards 0.1%.
 - **Evidence:** Ember cited 1,638 telemetry values; code re-checked each one against the raw data and dropped 42 (2.6%). Unverified evidence shown to users: 0.0%.
 - **Other app features on Ember:** network-rule parsing 100% exact on 40 labelled cases; alert explanations complete 100%; conflict explanations 100%; prompt-injection document: 0 harmful proposals got through.
@@ -14,7 +14,7 @@ _Generated 2026-12-02 15:35 by `eval/make_report.py` from `traces/trace.jsonl`, 
 
 ## Why Ember fits this problem
 
-A used-GPU marketplace has to re-read every card's telemetry again and again: when it is listed, every day it stays listed, and every time an alert fires during a rental. One careful call on one card is easy; doing it on every card, every day, is only affordable when a call costs a small fraction of a cent. At Ember's price ($0.10 per 1M input tokens, $0.004 cached, $0.50 output) one health report costs $0.00046. The fixed instructions are the same on every call, so they are cached after the first one.
+A used-GPU marketplace has to re-read every card's telemetry again and again: when it is listed, every day it stays listed, and every time an alert fires during a rental. One careful call on one card is easy; doing it on every card, every day, is only affordable when a call costs a small fraction of a cent. At Ember's price ($0.10 per 1M input tokens, $0.004 cached, $0.50 output) one health report costs $0.00048. The fixed instructions are the same on every call, so they are cached after the first one.
 
 Ember never decides anything on its own. Code computes the facts (breaches, credits, conflicts, readiness checks, ownership); Ember reads them, writes the verdict and the explanation, and cites the exact values it relied on. Code then re-checks every cited value against the raw readings and removes anything that does not match.
 
@@ -25,9 +25,9 @@ Every GPU in the demo fleet (2,352 cards: 2000 standalone plus cluster nodes) ha
 | Measure | Value |
 |---|---|
 | GPUs with a report | 2,352 of 2,352 |
-| Calls (analysis + second opinion) | 2,456 + 874 |
-| Spend on the scan | $1.0899 |
-| Cost per GPU | $0.00046 |
+| Calls (analysis + second opinion) | 2,537 + 904 |
+| Spend on the scan | $1.1299 |
+| Cost per GPU | $0.00048 |
 | Exact verdict | 99.6% |
 | Within one level | 100.0% |
 | Fault recall (right verdict level and right cause) | 100.0% |
@@ -153,25 +153,25 @@ Honest limit: the documents are generated from the fleet's data in real formats,
 
 | Task | Calls | Input tokens | Cached | Output tokens | of which reasoning | Cost |
 |---|---|---|---|---|---|---|
-| analyze | 2,456 | 2,108,623 | 1,171,072 | 1,501,612 | 1,269,926 | $0.8492 |
-| evidence_read | 613 | 728,355 | 169,228 | 489,210 | 370,931 | $0.3012 |
-| evidence_skeptic | 612 | 748,971 | 143,276 | 460,625 | 312,534 | $0.2915 |
-| second_opinion | 874 | 547,348 | 78,184 | 386,859 | 352,959 | $0.2407 |
-| parse_rules | 107 | 29,225 | 11,484 | 42,507 | 35,051 | $0.0231 |
+| analyze | 2,537 | 2,178,084 | 1,184,828 | 1,553,630 | 1,313,969 | $0.8809 |
+| evidence_read | 615 | 734,491 | 169,228 | 490,056 | 371,356 | $0.3022 |
+| evidence_skeptic | 614 | 755,197 | 146,336 | 461,554 | 312,935 | $0.2923 |
+| second_opinion | 904 | 565,992 | 78,880 | 399,966 | 364,806 | $0.2490 |
+| parse_rules | 110 | 30,200 | 11,484 | 44,111 | 36,146 | $0.0240 |
 | sla_explain | 30 | 33,530 | 6,012 | 23,752 | 19,804 | $0.0147 |
-| advisor | 6 | 31,858 | 11,752 | 14,574 | 4,517 | $0.0093 |
-| readiness | 18 | 5,838 | 928 | 11,014 | 8,828 | $0.0060 |
+| advisor | 8 | 39,744 | 15,580 | 18,796 | 5,929 | $0.0119 |
+| readiness | 23 | 7,961 | 928 | 13,982 | 11,129 | $0.0077 |
 | alert | 17 | 8,154 | 1,860 | 10,532 | 8,851 | $0.0059 |
-| explain_conflicts | 11 | 2,195 | 116 | 4,703 | 3,893 | $0.0026 |
+| explain_conflicts | 13 | 2,645 | 116 | 5,658 | 4,691 | $0.0031 |
 | evidence_probe | 1 | 565 | 0 | 668 | 612 | $0.0004 |
 | evidence_history | 1 | 239 | 0 | 411 | 307 | $0.0002 |
-| **total** | **4,746** | **4,244,901** | **1,593,912** | **2,946,467** | **2,388,213** | **$1.7447** |
+| **total** | **4,873** | **4,356,802** | **1,615,252** | **3,023,116** | **2,450,535** | **$1.7922** |
 
-Cost check: the same token counts priced from scratch give $1.7447. Calls ran from 2026-11-28 01:25 to 15:33 UTC-05:00.
+Cost check: the same token counts priced from scratch give $1.7922. Calls ran from 2026-11-28 01:25 to 16:26 UTC-05:00.
 
 **Rate limit.** Ember allows 60 requests a minute per key (`x-ratelimit-limit-requests: 60`). The first full-scan attempt used 8 parallel workers with no pacing and got HTTP 429 on 2,307 requests; those were refused before running, so they cost nothing, and they are kept in the trace as errors. The client now paces itself to 55 requests a minute (`GPUPROOF_RPM`), and the scan resumed where it stopped. At that pace one key re-checks about 2,400 GPUs an hour.
 
-Finish reasons: stop: 4,593, length: 153.
+Finish reasons: stop: 4,719, length: 154.
 
 One 15-token connectivity probe (checking the rate-limit headers) was made outside the app's client and is not in the trace; it cost under $0.00001.
 

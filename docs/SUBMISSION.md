@@ -11,7 +11,7 @@ Due **December 2, 2026, 9:00 PM ET**. This page maps every rule in the participa
 | Stay within the $10 credit | Done | Total spend is in [EMBER_REPORT.md](EMBER_REPORT.md). Hard stop at $8.00 in code (`Budget.reserve()`). |
 | Prompt/token trace showing usage and amount spent | Done | `traces/trace.jsonl` (every call: prompt, response, token usage, cost) and `traces/spend.json` (totals by task). Bundle: `scripts/export_trace.sh`. |
 | Usage screenshot (Meta Model API Usage page, Nov 23 – Dec 2, filtered to Muse Ember) | **Author** | Take it after the last Ember call; it should match `traces/spend.json`. |
-| 3-minute demo video | **Author** | Script below. |
+| 3-minute demo video | Done | https://www.loom.com/share/1497d7ab6bc64c219f3877087ea9227d |
 | Project description | Draft below | |
 | Demo shows only work built during the hackathon | See "What was built during the hackathon" | Say on camera that FlowMind is the author's earlier project and only its hackathon branch is new. |
 | Solo, US resident, 18+ | Author | |
