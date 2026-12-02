@@ -1,8 +1,8 @@
 {
-  "spent_usd": 1.74228092,
-  "calls": 4740,
-  "prompt_tokens": 4236739,
-  "completion_tokens": 2943244,
+  "spent_usd": 1.74470862,
+  "calls": 4746,
+  "prompt_tokens": 4244901,
+  "completion_tokens": 2946467,
   "cached_tokens": 1593912,
   "by_task": {
     "analyze": {
@@ -30,8 +30,8 @@
       "usd": 0.00590285
     },
     "readiness": {
-      "calls": 17,
-      "usd": 0.00558648
+      "calls": 18,
+      "usd": 0.00600168
     },
     "advisor": {
       "calls": 6,
@@ -42,12 +42,16 @@
       "usd": 0.0003905
     },
     "evidence_read": {
-      "calls": 611,
-      "usd": 0.30033496
+      "calls": 613,
+      "usd": 0.30119596
     },
     "evidence_skeptic": {
-      "calls": 610,
-      "usd": 0.29053504
+      "calls": 612,
+      "usd": 0.29145714
+    },
+    "evidence_history": {
+      "calls": 1,
+      "usd": 0.0002294
     }
   }
 }

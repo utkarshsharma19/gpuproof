@@ -25,7 +25,20 @@ import base64
 import json
 import re
 
+from pathlib import Path
+
 from .llm import parse_json
+
+REF = json.loads((Path(__file__).parent / "seed" / "gpu_reference.json").read_text())
+
+
+def spec(model: str) -> dict | None:
+    return REF["gpus"].get(model)
+
+
+def xid_meaning(code: int) -> str:
+    x = REF["xid"].get(str(code))
+    return x["meaning"] if x else "not in NVIDIA's Xid catalog"
 
 FIELDS = {
     "gpu_model": "GPU model name as written, e.g. 'NVIDIA A100-SXM4-80GB'",
@@ -106,8 +119,9 @@ def model_parts(name: str) -> tuple[str | None, float | None]:
 def signed_facts(g: dict) -> dict:
     days = g.get("days") or []
     fam, mem = model_parts(g.get("model", ""))
-    if mem is None and fam == "T4":
-        mem = 16.0
+    sp = spec(g.get("model", ""))
+    if sp:
+        fam, mem = sp["family"], float(sp["memory_gb"])
     xids = sorted({int(m.group(1)) for e in g.get("events") or [] for m in [re.search(r"Xid\s*(\d+)", e.get("msg", ""))] if m})
     return {"model": g.get("model"), "family": fam, "memory_gb": mem,
             "temp_max": max((d["temp_max"] for d in days), default=None),
@@ -116,7 +130,8 @@ def signed_facts(g: dict) -> dict:
             "ecc_corr_total": sum(d.get("ecc_corr", 0) for d in days),
             "remapped_rows": max((d.get("remapped_rows", 0) for d in days), default=0),
             "pcie_width": days[-1].get("pcie_width") if days else None,
-            "xids": xids, "power_on_hours": g.get("power_on_hours")}
+            "xids": xids, "power_on_hours": g.get("power_on_hours"),
+            "max_power_w": sp["max_power_w"] if sp else None, "spec_source": sp["source"] if sp else None}
 
 
 def check_claim(c: dict, f: dict) -> dict:
@@ -161,7 +176,12 @@ def check_claim(c: dict, f: dict) -> dict:
     if field == "xid" and n is not None:
         ok = int(n) in f["xids"]
         return out("confirmed" if ok else "contradicted", f["xids"] or "none",
-                   "" if ok else f"Xid {int(n)} is not in the signed kernel log")
+                   f"Xid {int(n)}: {xid_meaning(int(n))}" + ("" if ok else ". Not in the signed kernel log"))
+    if field == "power_w" and n is not None and f.get("max_power_w"):
+        cap = f["max_power_w"]
+        if n > cap * 1.05:
+            return out("contradicted", f"max {cap} W (NVIDIA spec)", f"{n:.0f} W is above this card's maximum of {cap} W")
+        return out("confirmed", f"max {cap} W (NVIDIA spec)", "within the card's power limit")
     if field == "power_on_hours" and n is not None and f["power_on_hours"]:
         ok = abs(n - f["power_on_hours"]) <= max(48, 0.05 * f["power_on_hours"])
         return out("confirmed" if ok else "contradicted", f["power_on_hours"], "" if ok else "hours do not match")
@@ -209,3 +229,61 @@ def check_document(client, g: dict, parts: list[dict], skeptic: bool = True) -> 
     return {"verdict": verdict, "counts": counts, "kind": str(reader.get("kind", "other"))[:20],
             "summary": str(reader.get("summary", ""))[:300], "claims": rows, "signed": facts,
             "model": "mock" if getattr(client, "is_mock", False) else getattr(client, "model", "ember"), "skeptic": skeptic}
+
+
+# ---------- evidence history: versions of what sellers sent about one GPU ----------
+
+NEVER_DOWN = {"ecc_uncorrected": "uncorrectable ECC errors", "ecc_corrected": "corrected ECC errors",
+              "remapped_rows": "remapped rows", "power_on_hours": "power-on hours"}
+SAME = {"gpu_model": "model", "memory_gb": "memory", "serial": "serial number"}
+
+HISTORY_SYSTEM = """You explain to a GPU buyer how a seller's documents about one GPU changed over time.
+You get the changes code found between versions. Say plainly what changed and why it matters
+(counters like ECC errors, remapped rows and power-on hours never go down on real hardware; a different
+model or serial means a different card). Two or three sentences. Return JSON only: {"summary":"..."}"""
+
+
+def _value(c):
+    return _num(c["value"]) if c["field"] in NEVER_DOWN else str(c["value"]).strip().upper()
+
+
+def compare_history(earlier: list[dict], new: dict) -> list[dict]:
+    """earlier: previous results (oldest first), each with 'version' and 'claims'. Code decides every flag."""
+    changes = []
+    for field, label in {**NEVER_DOWN, **SAME}.items():
+        now = [c for c in new["claims"] if c["field"] == field and c["status"] != "misread"]
+        if not now:
+            continue
+        v_now = _value(now[0])
+        for old in reversed(earlier):
+            was = [c for c in old["claims"] if c["field"] == field and c["status"] != "misread"]
+            if not was:
+                continue
+            v_old = _value(was[0])
+            if v_now is None or v_old is None:
+                break
+            if field in NEVER_DOWN and v_now < v_old:
+                changes.append({"field": field, "from_version": old["version"], "before": was[0]["value"], "after": now[0]["value"],
+                                "flag": True, "text": f"{label} went from {was[0]['value']} (v{old['version']}) to {now[0]['value']}; this count never goes down on real hardware"})
+            elif field in SAME and field != "memory_gb" and v_now != v_old:
+                changes.append({"field": field, "from_version": old["version"], "before": was[0]["value"], "after": now[0]["value"],
+                                "flag": True, "text": f"{label} changed from {was[0]['value']} (v{old['version']}) to {now[0]['value']}"})
+            elif field == "memory_gb" and abs(float(_num(now[0]["value"]) or 0) - float(_num(was[0]["value"]) or 0)) > 2:
+                changes.append({"field": field, "from_version": old["version"], "before": was[0]["value"], "after": now[0]["value"],
+                                "flag": True, "text": f"memory changed from {was[0]['value']} GB (v{old['version']}) to {now[0]['value']} GB"})
+            elif field in NEVER_DOWN and v_now > v_old:
+                changes.append({"field": field, "from_version": old["version"], "before": was[0]["value"], "after": now[0]["value"],
+                                "flag": False, "text": f"{label} rose from {was[0]['value']} (v{old['version']}) to {now[0]['value']}"})
+            break
+    return changes
+
+
+def explain_history(client, changes: list[dict]) -> str:
+    flagged = [c for c in changes if c["flag"]]
+    if not flagged:
+        return ""
+    try:
+        r = parse_json(client.chat("evidence_history", HISTORY_SYSTEM, json.dumps({"changes": changes}), 1500).text)
+        return str(r.get("summary", ""))[:500]
+    except Exception:
+        return " ".join(c["text"] for c in flagged)[:500]

@@ -52,3 +52,24 @@ def test_mock_pipeline_and_trace_safe():
     r = EV.check_document(MockClient(Budget(1.0, Path("/tmp/_gp_spend.json"))), G,
                           EV.content_parts("text/plain", b"remapped_rows = 0\ntemp_c = 70", "x.txt"))
     assert r["verdict"] == "consistent"     # the mock skeptic gives no verdicts: an unconfirmed reading never accuses
+
+
+def test_reference_specs_power_and_xid_meaning():
+    g = dict(G, model="A100 SXM 80GB")
+    f = EV.signed_facts(g)
+    assert f["max_power_w"] == 400 and f["memory_gb"] == 80
+    assert EV.check_claim({"field": "power_w", "value": 380}, f)["status"] == "confirmed"
+    assert EV.check_claim({"field": "power_w", "value": 690}, f)["status"] == "contradicted"
+    assert "double-bit" in EV.check_claim({"field": "xid", "value": 48}, f)["why"].lower()
+
+
+def test_history_flags_counters_going_down_and_model_change():
+    v1 = {"version": 1, "claims": [{"field": "ecc_uncorrected", "value": 2, "status": "confirmed"},
+                                   {"field": "gpu_model", "value": "NVIDIA A100-SXM4-80GB", "status": "confirmed"}]}
+    v2 = {"version": 2, "claims": [{"field": "ecc_uncorrected", "value": 0, "status": "contradicted"},
+                                   {"field": "gpu_model", "value": "NVIDIA H100 80GB HBM3", "status": "contradicted"}]}
+    ch = EV.compare_history([v1], v2)
+    assert {c["field"] for c in ch if c["flag"]} == {"ecc_uncorrected", "gpu_model"}
+    v3 = {"version": 3, "claims": [{"field": "ecc_uncorrected", "value": 3, "status": "confirmed"}]}
+    up = EV.compare_history([v1], v3)
+    assert up and not up[0]["flag"]                       # going up is shown, not flagged

@@ -3300,6 +3300,33 @@ def _viewer_role(gid: str, user: dict) -> tuple[str | None, dict | None]:
     return None, rental
 
 
+def _evidence_versions(gid: str, user: dict) -> list[dict]:
+    """Every document checked for this GPU that this user may see, oldest first, numbered as versions.
+    The GPU's owner and admins see all; anyone else sees the ones they uploaded."""
+    owner = GPUS.get(gid, {}).get("gpu", {}).get("listing", {}).get("owner")
+    rows = [d for d in STORE.docs("evidence") if d.get("gpu_id") == gid and
+            (user["role"] == "admin" or user.get("owner_ref") == owner or d.get("by") in (None, user["id"]))]
+    rows.sort(key=lambda d: d.get("time", 0))
+    for i, d in enumerate(rows, 1):
+        d.setdefault("version", i)
+        d.setdefault("key", d.get("id"))
+    return rows
+
+
+@app.get("/api/gpus/{gid}/evidence")
+def evidence_history(gid: str, user=Depends(need())):
+    _gpu(gid)
+    vs = _evidence_versions(gid, user)
+    return {"versions": [{k: v.get(k) for k in ("id", "version", "previous", "time", "filename", "kind", "verdict", "counts", "summary",
+                                                 "history", "history_summary", "model")} for v in reversed(vs)],
+            "reference": {"spec": EV_spec(gid), "xid_source": __import__("gpuproof.evidence", fromlist=["REF"]).REF["xid_source"]}}
+
+
+def EV_spec(gid: str) -> dict | None:
+    from .evidence import spec
+    return spec(GPUS[gid]["gpu"]["model"]) if gid in GPUS else None
+
+
 class EvidenceIn(BaseModel):
     filename: str = Field("document", max_length=200)
     mime: str = Field("text/plain", max_length=100)
@@ -3330,17 +3357,21 @@ def check_evidence(gid: str, body: EvidenceIn, user=Depends(need())):
     if mime in ("application/octet-stream", "", "application/json"):
         mime = "text/plain"
     key = hashlib.sha256(gid.encode() + data).hexdigest()
-    prev = STORE.docs("evidence", key)
-    if prev:
-        return prev[-1]
+    earlier = _evidence_versions(gid, user)
+    same = [v for v in earlier if v.get("key") == key]
+    if same:
+        return same[-1]
     try:
         res = EV.check_document(CLIENT, x["gpu"], EV.content_parts(mime, data, body.filename[:200]))
     except (BudgetExceeded, LLMError) as e:
         _model_error(e)
     except Exception as e:
         raise HTTPException(502, f"The AI answer could not be read: {str(e)[:150]}")
-    out = res | {"id": key[:16], "gpu_id": gid, "filename": body.filename[:200], "mime": mime, "bytes": len(data), "time": time.time(),
+    out = res | {"id": key[:16], "key": key, "gpu_id": gid, "filename": body.filename[:200], "mime": mime, "bytes": len(data), "time": time.time(),
+                 "by": user["id"], "version": len(earlier) + 1, "previous": earlier[-1]["id"] if earlier else None,
                  "note": "Ember read the document, an Ember skeptic re-checked every reading, and code compared each claim with the signed record."}
+    out["history"] = EV.compare_history(earlier, out)
+    out["history_summary"] = EV.explain_history(CLIENT, out["history"]) if out["history"] else ""
     STORE.append_doc("evidence", key, out)
     STORE.audit(user["id"], "evidence_check", gpu=gid, verdict=out["verdict"], **out["counts"])
     return out

@@ -48,7 +48,7 @@ The full per-user technical and UI flows, data inventory and security model are 
 | ![Alert](docs/screenshots/07-renter-alert.png) Live alert explained by Ember for owner and renter | ![Owner fleet](docs/screenshots/08-owner-fleet.png) Owner's fleet with health per GPU |
 | ![Network security](docs/screenshots/09-owner-network-security.png) Owner's network rules in plain English | ![Advisor](docs/screenshots/10-ai-advisor.png) AI advisor reads the owner's setup and proposes settings |
 | ![Cluster](docs/screenshots/11-cluster.png) Cluster view, node by node | ![Admin](docs/screenshots/12-admin-spend.png) Admin: audit log and Ember spend |
-| ![Drop in anything](docs/screenshots/13-drop-in-anything.png) Drop in anything: a seller's phone photo read by Ember, re-checked by an Ember skeptic, compared with signed data by code | |
+| ![Drop in anything](docs/screenshots/13-drop-in-anything.png) Drop in anything: a seller's phone photo read by Ember, re-checked by an Ember skeptic, compared with signed data by code | ![Document history](docs/screenshots/14-document-history.png) Document history: v2 contradicts v1 (ECC count went down, model changed), explained by Ember |
 
 Screenshots are regenerated with `python scripts/screenshots.py` (needs `pip install playwright` and the demo accounts).
 
@@ -199,7 +199,7 @@ Full details, per-task breakdown and limits: [docs/EMBER_REPORT.md](docs/EMBER_R
 |---|---|
 | GPUs scanned by Ember | 2,352 of 2,352 |
 | Cost per GPU (incl. second opinions) | $0.00046 |
-| Total Ember spend, all features | $1.7423 of $10 (4,740 calls) |
+| Total Ember spend, all features | $1.7447 of $10 (4,746 calls) |
 | Exact verdict / within one level | 99.6% / 100.0% |
 | Fault recall / false alarms | 100.0% / 0.1% |
 | Cited values dropped by code | 42 of 1,638 |
@@ -340,6 +340,14 @@ The agent needs only outbound HTTPS. Its signing key stays on the machine.
 - Uploaded documents to the AI advisor are treated as data, not instructions.
 
 ---
+
+## Document history and reference library
+
+Every document checked for a GPU becomes a numbered version linked to the one before it. Code compares each new version with the earlier ones: counters that never go down on real hardware (uncorrectable and corrected ECC errors, remapped rows, power-on hours) are flagged if they drop, and a changed model, memory size or serial is flagged as a different card. Ember then explains the changes in plain words. The GPU's owner and admins see every version; anyone else sees the ones they uploaded.
+
+Checks use a reference library (`gpuproof/seed/gpu_reference.json`): NVIDIA's published board specs for each model (memory, maximum power, PCIe link, with source links) and a summary of NVIDIA's Xid error catalog, so a power reading above the card's maximum is caught and each Xid code is shown with its meaning.
+
+**Next, at scale:** once a GPU's evidence (every version, every agent batch, spec sheets, firmware notes, Xid history) outgrows one prompt, retrieval across that library will pick the relevant past versions and references for each new check.
 
 ## Known limits
 

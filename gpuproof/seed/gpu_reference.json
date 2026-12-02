@@ -1,0 +1,41 @@
+{
+  "_about": "Reference library used by the document checks. GPU figures are NVIDIA's published board specifications (see source for each). Xid descriptions are short summaries in our own words of NVIDIA's Xid error catalog.",
+  "gpus": {
+    "H100 SXM 80GB": {"family": "H100", "memory_gb": 80, "max_power_w": 700, "pcie": "Gen5 x16", "pcie_width": 16,
+                      "source": "https://www.nvidia.com/en-us/data-center/h100/"},
+    "A100 SXM 80GB": {"family": "A100", "memory_gb": 80, "max_power_w": 400, "pcie": "Gen4 x16", "pcie_width": 16,
+                      "source": "https://www.nvidia.com/en-us/data-center/a100/"},
+    "A100 PCIe 40GB": {"family": "A100", "memory_gb": 40, "max_power_w": 250, "pcie": "Gen4 x16", "pcie_width": 16,
+                       "source": "https://www.nvidia.com/en-us/data-center/a100/"},
+    "L40S 48GB": {"family": "L40S", "memory_gb": 48, "max_power_w": 350, "pcie": "Gen4 x16", "pcie_width": 16,
+                  "source": "https://www.nvidia.com/en-us/data-center/l40s/"},
+    "A10 24GB": {"family": "A10", "memory_gb": 24, "max_power_w": 150, "pcie": "Gen4 x16", "pcie_width": 16,
+                 "source": "https://www.nvidia.com/en-us/data-center/products/a10-gpu/"},
+    "RTX 4090 24GB": {"family": "RTX 4090", "memory_gb": 24, "max_power_w": 450, "pcie": "Gen4 x16", "pcie_width": 16,
+                      "source": "https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4090/"},
+    "RTX 6000 Ada 48GB": {"family": "RTX 6000 Ada", "memory_gb": 48, "max_power_w": 300, "pcie": "Gen4 x16", "pcie_width": 16,
+                          "source": "https://www.nvidia.com/en-us/design-visualization/rtx-6000/"},
+    "Tesla T4": {"family": "T4", "memory_gb": 16, "max_power_w": 70, "pcie": "Gen3 x16", "pcie_width": 16,
+                 "source": "https://www.nvidia.com/en-us/data-center/tesla-t4/"}
+  },
+  "xid_source": "https://docs.nvidia.com/deploy/xid-errors/",
+  "xid": {
+    "13": {"meaning": "Graphics engine exception, usually a bug in the running program", "severity": "app"},
+    "31": {"meaning": "GPU memory page fault, usually the running program", "severity": "app"},
+    "32": {"meaning": "Corrupted command stream to the GPU (driver, program or PCIe problem)", "severity": "watch"},
+    "43": {"meaning": "GPU stopped processing, usually after a program fault", "severity": "app"},
+    "45": {"meaning": "Work cleaned up after an earlier error", "severity": "app"},
+    "48": {"meaning": "Double-bit (uncorrectable) memory ECC error", "severity": "hardware"},
+    "61": {"meaning": "Internal micro-controller warning", "severity": "watch"},
+    "62": {"meaning": "Internal micro-controller halted", "severity": "hardware"},
+    "63": {"meaning": "Memory row remapped or page retired after errors", "severity": "watch"},
+    "64": {"meaning": "Row remapping or page retirement failed", "severity": "hardware"},
+    "74": {"meaning": "NVLink error between GPUs", "severity": "hardware"},
+    "79": {"meaning": "GPU has fallen off the bus (stopped responding on PCIe)", "severity": "hardware"},
+    "92": {"meaning": "High rate of single-bit (corrected) memory errors", "severity": "watch"},
+    "94": {"meaning": "Uncorrectable memory error contained to one program", "severity": "hardware"},
+    "95": {"meaning": "Uncorrectable memory error that could not be contained", "severity": "hardware"},
+    "119": {"meaning": "GPU system processor (GSP) did not respond in time", "severity": "hardware"},
+    "120": {"meaning": "GPU system processor (GSP) error", "severity": "hardware"}
+  }
+}

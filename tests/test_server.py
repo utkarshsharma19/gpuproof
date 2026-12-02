@@ -562,3 +562,24 @@ def test_network_and_live_privacy(srv, monkeypatch):
     server.STORE.q("UPDATE rentals SET status='ended' WHERE id='rent-priv1'")
     assert rent.get(f"/api/gpus/{gid}/network").status_code == 403          # rental over: no more access
     assert login(srv, "ownview", "owner-pass-ov1").get(f"/api/gpus/{gid}/network").json()["peers"][0]["dst"] == "203.0.113.77"
+
+
+def test_evidence_versions_history_and_privacy(srv):
+    server, TC, fleet = srv
+    gid = fleet[1]["id"]
+    r1 = login(srv, "rent1", "renter-pass-123")
+    a = r1.post(f"/api/gpus/{gid}/evidence", headers=H, json={"filename": "v1.txt", "text": "remapped_rows = 5\nmemory_gb = 80"})
+    assert a.status_code == 200, a.text
+    assert a.json()["version"] == 1 and a.json()["history"] == []
+    b = r1.post(f"/api/gpus/{gid}/evidence", headers=H, json={"filename": "v2.txt", "text": "remapped_rows = 0\nmemory_gb = 80"}).json()
+    assert b["version"] == 2 and b["previous"] == a.json()["id"]
+    flags = [c for c in b["history"] if c["flag"]]
+    assert flags and flags[0]["field"] == "remapped_rows" and "never goes down" in flags[0]["text"]
+    assert b["history_summary"]
+    # same document again: no new version
+    assert r1.post(f"/api/gpus/{gid}/evidence", headers=H, json={"filename": "v2.txt", "text": "remapped_rows = 0\nmemory_gb = 80"}).json()["version"] == 2
+    assert [v["version"] for v in r1.get(f"/api/gpus/{gid}/evidence").json()["versions"]] == [2, 1]
+    # another renter does not see rent1's documents
+    server.STORE.create_user("evid-other", "renter-pass-789", "renter")
+    assert login(srv, "evid-other", "renter-pass-789").get(f"/api/gpus/{gid}/evidence").json()["versions"] == []
+    assert r1.post(f"/api/gpus/{gid}/evidence", headers=H, json={"filename": "x.bin", "mime": "application/zip", "data_b64": "UEsDBA=="}).status_code == 415

@@ -255,7 +255,8 @@ class MockClient:
         fn = {"analyze": mock_analyze, "second_opinion": mock_second,
               "parse_rules": mock_rules, "explain_conflicts": mock_explain,
               "sla_explain": mock_sla, "readiness": mock_readiness, "advisor": mock_advisor, "alert": mock_alert,
-              "evidence_read": mock_evidence_read, "evidence_skeptic": mock_evidence_skeptic}[task]
+              "evidence_read": mock_evidence_read, "evidence_skeptic": mock_evidence_skeptic,
+              "evidence_history": lambda u: {"summary": "[MOCK] The documents changed between versions."}}[task]
         text = json.dumps(fn(user))
         pt = estimate_input_tokens(system, user)
         ct = len(text) // 4

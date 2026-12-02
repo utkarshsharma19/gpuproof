@@ -273,6 +273,10 @@ if messy_p.exists():
       (" (the skeptic added the correctable and uncorrectable parts of the remapped-row count as separate values, and each differed "
        "from the total)" if any(r["kind"] == "smi_q" for r in false) else "") + ".\n")
     w("Honest limit: the documents are generated from the fleet's data in real formats, not collected from real sellers, so the answer key is known.\n")
+    w("**Document history.** Each document checked for a GPU is stored as a version linked to the previous one. Code flags counters that "
+      "go down between versions (ECC errors, remapped rows, power-on hours never decrease on real hardware) and a changed model, memory "
+      "or serial; Ember explains the change in plain words (`evidence_history` in the trace). Checks also use a reference library of "
+      "NVIDIA board specs and the Xid catalog (`gpuproof/seed/gpu_reference.json`), which makes power readings checkable against each card's maximum.\n")
 
 w("## 4. Spend breakdown (from the trace)\n")
 w("| Task | Calls | Input tokens | Cached | Output tokens | of which reasoning | Cost |\n|---|---|---|---|---|---|---|")

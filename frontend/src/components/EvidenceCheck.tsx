@@ -1,5 +1,5 @@
-import { useRef, useState } from "react";
-import { FileSearch, Upload } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { FileSearch, History, Upload } from "lucide-react";
 import { api } from "../lib/api";
 import { useAction } from "../lib/hooks";
 import { Callout, ErrorText } from "./ui";
@@ -10,10 +10,14 @@ interface Claim {
   code_status: string; status: "confirmed" | "contradicted" | "unverifiable" | "misread";
   signed: unknown; why: string;
 }
+interface Change { field: string; from_version: number; before: unknown; after: unknown; flag: boolean; text: string }
 interface Result {
   verdict: "mismatch" | "consistent" | "nothing_checkable"; counts: Record<string, number>; kind: string; summary: string;
-  claims: Claim[]; model: string; filename: string; note: string;
+  claims: Claim[]; model: string; filename: string; note: string; version?: number; history?: Change[]; history_summary?: string;
 }
+interface Version { id: string; version: number; time: number; filename: string; kind: string; verdict: string; counts: Record<string, number>;
+  history?: Change[]; history_summary?: string }
+interface Hist { versions: Version[]; reference: { spec: { memory_gb: number; max_power_w: number; pcie: string; source: string } | null; xid_source: string } }
 
 const LABEL: Record<string, string> = {
   gpu_model: "Model", memory_gb: "Memory (GB)", temp_c: "Temperature (C)", power_w: "Power (W)", ecc_uncorrected: "Uncorrectable ECC",
@@ -38,7 +42,10 @@ export function EvidenceCheck({ gid }: { gid: string }) {
   const [text, setText] = useState("");
   const [drag, setDrag] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const send = useAction(async (body: object) => setRes(await api<Result>(`/api/gpus/${gid}/evidence`, body)));
+  const [hist, setHist] = useState<Hist | null>(null);
+  const loadHist = () => api<Hist>(`/api/gpus/${gid}/evidence`).then(setHist).catch(() => {});
+  useEffect(() => { loadHist(); }, [gid]); // eslint-disable-line
+  const send = useAction(async (body: object) => { setRes(await api<Result>(`/api/gpus/${gid}/evidence`, body)); loadHist(); });
   const pick = async (f?: File | null) => {
     if (!f) return;
     if (f.size > 6_000_000) { send.setError("File is larger than 6 MB."); return; }
@@ -80,9 +87,31 @@ export function EvidenceCheck({ gid }: { gid: string }) {
                 <td><span className={`badge ${TONE[c.status]}`}>{TEXT[c.status]}</span>{c.why && c.status === "contradicted" && <div className="small muted" style={{ whiteSpace: "normal" }}>{c.why}</div>}</td>
               </tr>))}</tbody>
           </table></div>
+          {!!res.history?.length && (
+            <Callout tone={res.history.some(h => h.flag) ? "warn" : "info"}>
+              <b>Version {res.version}: compared with earlier documents for this GPU.</b>{" "}
+              {res.history_summary || res.history.map(h => h.text).join(". ")}
+              <ul style={{ margin: "6px 0 0", paddingLeft: 18 }}>{res.history.map((h, i) => <li key={i} className="small">{h.flag ? "⚠ " : ""}{h.text}</li>)}</ul>
+            </Callout>
+          )}
           <div className="small faint">{res.note} Read by {res.model}. Readings the skeptic rejected never count; a contradiction is shown only when the skeptic upheld the reading.</div>
         </div>
       )}
+      {hist && hist.versions.length > 0 && (
+        <div className="stack" style={{ gap: 6 }}>
+          <div className="section-title" style={{ margin: "6px 0 0" }}><History size={13} />Document history for this GPU · {hist.versions.length} version{hist.versions.length > 1 ? "s" : ""}</div>
+          {hist.versions.map(v => (
+            <div key={v.id} className="row small" style={{ justifyContent: "space-between", borderBottom: "1px solid var(--border)", paddingBottom: 6, flexWrap: "wrap" }}>
+              <span><b>v{v.version}</b> · {v.kind} · <span className="mono">{v.filename}</span> · {new Date(v.time * 1000).toLocaleString()}</span>
+              <span className="row" style={{ gap: 6 }}>
+                {v.history?.some(h => h.flag) && <span className="badge warn">changed since v{Math.min(...v.history.filter(h => h.flag).map(h => h.from_version))}</span>}
+                <span className={`badge ${v.verdict === "mismatch" ? "bad" : v.verdict === "consistent" ? "good" : "neutral"}`}>{v.verdict.replace("_", " ")}</span>
+              </span>
+            </div>))}
+        </div>
+      )}
+      {hist?.reference.spec && <div className="small faint">Reference: NVIDIA spec for this model, {hist.reference.spec.memory_gb} GB, max {hist.reference.spec.max_power_w} W, PCIe {hist.reference.spec.pcie}
+        (<a href={hist.reference.spec.source} target="_blank" rel="noreferrer">source</a>); Xid meanings from <a href={hist.reference.xid_source} target="_blank" rel="noreferrer">NVIDIA's Xid catalog</a>.</div>}
     </div>
   );
 }
