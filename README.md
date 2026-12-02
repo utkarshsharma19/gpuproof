@@ -48,6 +48,7 @@ The full per-user technical and UI flows, data inventory and security model are 
 | ![Alert](docs/screenshots/07-renter-alert.png) Live alert explained by Ember for owner and renter | ![Owner fleet](docs/screenshots/08-owner-fleet.png) Owner's fleet with health per GPU |
 | ![Network security](docs/screenshots/09-owner-network-security.png) Owner's network rules in plain English | ![Advisor](docs/screenshots/10-ai-advisor.png) AI advisor reads the owner's setup and proposes settings |
 | ![Cluster](docs/screenshots/11-cluster.png) Cluster view, node by node | ![Admin](docs/screenshots/12-admin-spend.png) Admin: audit log and Ember spend |
+| ![Drop in anything](docs/screenshots/13-drop-in-anything.png) Drop in anything: a seller's phone photo read by Ember, re-checked by an Ember skeptic, compared with signed data by code | |
 
 Screenshots are regenerated with `python scripts/screenshots.py` (needs `pip install playwright` and the demo accounts).
 
@@ -185,6 +186,7 @@ The firewall is the effective policy of the owner's security rules (always win) 
 | SLA explanation | On check | Breaches and credits are decided in code. |
 | Alert explanation | New or worse alerts only | Numbers come from code. |
 | Infrastructure advisor | On request | Reads the owner's setup document (treated as data, never instructions) plus measured facts; proposals are validated (shape, own resources only) and applied only when the owner approves. |
+| Drop in anything | A seller's screenshot, phone photo, log or PDF | Ember reads images and PDFs natively; a second Ember call acts as a skeptic and tries to disprove each reading; code compares the surviving claims with the signed record. A rejected reading never counts, and a mismatch is flagged only on a reading the skeptic upheld. |
 
 **Budget guard**: before every call, `Budget.reserve()` adds a worst-case cost; if it would pass the limit (`GPUPROOF_BUDGET_USD`, default $8), the call is refused. Spend is saved to disk and every call is traced.
 

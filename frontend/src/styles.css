@@ -413,3 +413,7 @@ table.tbl { width: 100%; border-collapse: collapse; }
 
 .code-block { position: relative; margin: 6px 0 4px; padding: 10px 12px; padding-right: 74px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; word-break: break-all; color: var(--text); }
 .code-block .copy { position: absolute; top: 6px; right: 6px; }
+
+/* drop in anything */
+.evidence-drop { display: flex; align-items: center; gap: 12px; padding: 16px; border: 1.5px dashed var(--border-2, var(--border)); border-radius: 10px; cursor: pointer; color: var(--text-2); transition: border-color .15s, background .15s; }
+.evidence-drop:hover, .evidence-drop.on { border-color: var(--accent); background: var(--accent-soft); color: var(--text); }

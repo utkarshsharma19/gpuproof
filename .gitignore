@@ -11,3 +11,4 @@ web/dist/
 data/
 *.pem.key
 frontend/node_modules/
+traces/*.lock

@@ -63,9 +63,40 @@ def usage_cost(prompt_tokens: int, completion_tokens: int, cached_tokens: int = 
     return (fresh * p_in + cached_tokens * p_cached + completion_tokens * p_out) / 1e6
 
 
-def estimate_input_tokens(*texts: str) -> int:
-    # characters / 3 is pessimistic on purpose
-    return sum(len(t) for t in texts) // 3 + 16
+def estimate_input_tokens(*texts) -> int:
+    # characters / 3 is pessimistic on purpose. A user message may be a list of content parts
+    # (text, image_url, file); images are billed by size, so each counts as a pessimistic 3,000
+    # tokens, and a PDF as 3,000 per started 100 KB.
+    n = 16
+    for t in texts:
+        if isinstance(t, list):
+            for part in t:
+                if part.get("type") == "text":
+                    n += len(part["text"]) // 3
+                elif part.get("type") == "image_url":
+                    n += 3000
+                elif part.get("type") == "file":
+                    n += 3000 * (1 + len(part["file"].get("file_data", "")) * 3 // 4 // 100_000)
+        else:
+            n += len(t) // 3
+    return n
+
+
+def trace_safe(user):
+    """Media parts are replaced by a short note in the trace (size and type), so the trace stays readable."""
+    if not isinstance(user, list):
+        return user
+    out = []
+    for part in user:
+        if part.get("type") == "text":
+            out.append(part["text"])
+        elif part.get("type") == "image_url":
+            url = part["image_url"]["url"]
+            out.append(f"[image {url.split(';')[0].removeprefix('data:')}, {len(url) * 3 // 4 // 1024} KB]")
+        elif part.get("type") == "file":
+            f = part["file"]
+            out.append(f"[file {f.get('filename')}, {len(f.get('file_data', '')) * 3 // 4 // 1024} KB]")
+    return "\n".join(out)
 
 
 def parse_wait(text: str, retry_after: str | None) -> float | None:
@@ -116,7 +147,21 @@ class Budget:
 
     def record(self, task: str, prompt_tokens: int, completion_tokens: int,
                cached_tokens: int, cost: float) -> None:
-        with self._lock:
+        # Several processes (the server, a scan, an eval) can share one spend file. Lock it, re-read it,
+        # add this call, and write it back, so no process overwrites another's calls.
+        import fcntl
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock, open(self.path.with_suffix(".lock"), "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            if self.path.exists():
+                try:
+                    self.state.update(json.loads(self.path.read_text()))
+                except json.JSONDecodeError:
+                    pass
+            self._record_locked(task, prompt_tokens, completion_tokens, cached_tokens, cost)
+
+    def _record_locked(self, task, prompt_tokens, completion_tokens, cached_tokens, cost) -> None:
+        if True:
             s = self.state
             s["spent_usd"] = round(s["spent_usd"] + cost, 8)
             s["calls"] += 1
@@ -127,7 +172,7 @@ class Budget:
             t["calls"] += 1
             t["usd"] = round(t["usd"] + cost, 8)
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
+            tmp = self.path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.tmp")
             tmp.write_text(json.dumps(s, indent=2))
             tmp.replace(self.path)
 
@@ -227,7 +272,7 @@ class EmberClient:
                 # long ones (e.g. a daily token cap) fail fast with a clear message instead of hanging.
                 wait = parse_wait(r.text, r.headers.get("retry-after")) or min(2 ** attempt + 1, 60)
                 if wait > self.max_wait:
-                    self.tracer.log(task=task, model=self.model, system=system, user=user,
+                    self.tracer.log(task=task, model=self.model, system=system, user=trace_safe(user),
                                     error=f"HTTP {r.status_code}: {r.text[:500]}")
                     raise LLMError(f"The AI provider ({self.model}) is rate-limited for about "
                                    f"{int(wait // 60)} min {int(wait % 60)} s"
@@ -237,7 +282,7 @@ class EmberClient:
                 continue
             if r.status_code != 200:
                 self.budget.release(held)
-                self.tracer.log(task=task, model=self.model, system=system, user=user,
+                self.tracer.log(task=task, model=self.model, system=system, user=trace_safe(user),
                                 error=f"HTTP {r.status_code}: {r.text[:1000]}")
                 raise LLMError(f"HTTP {r.status_code}: {r.text[:500]}")
             data = r.json()
@@ -250,7 +295,7 @@ class EmberClient:
             self.budget.release(held)
             msg = (data.get("choices") or [{}])[0].get("message") or {}
             text = msg.get("content") or ""
-            self.tracer.log(task=task, model=self.model, system=system, user=user, response=text,
+            self.tracer.log(task=task, model=self.model, system=system, user=trace_safe(user), response=text,
                             usage=u, cost_usd=round(cost, 8),
                             finish_reason=(data.get("choices") or [{}])[0].get("finish_reason"))
             return Reply(text, pt, ct, cached, cost)

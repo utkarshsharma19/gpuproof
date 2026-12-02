@@ -1,0 +1,59 @@
+==============NVSMI LOG==============
+
+Timestamp                                 : Tue Dec  1 14:22:51 2026
+Driver Version                            : 550.54.15
+CUDA Version                              : 12.4
+
+Attached GPUs                             : 1
+GPU 00000000:07:00.0
+    Product Name                          : NVIDIA H100 80GB HBM3
+    Product Brand                         : NVIDIA
+    Display Mode                          : Disabled
+    Persistence Mode                      : Enabled
+    Serial Number                         : 6435613643888
+    GPU UUID                              : GPU-3f94a11-2485-4c1e-9f0a-a4de688251
+    Inforom Version
+        Image Version                     : G503.0201.00.03
+    PCI
+        Bus                               : 0x07
+        GPU Link Info
+            PCIe Generation
+                Max                       : 4
+                Current                   : 4
+            Link Width
+                Max                       : 16x
+                Current                   : 16x
+        Replays Since Reset               : 3
+    FB Memory Usage
+        Total                             : 81559 MiB
+        Reserved                          : 640 MiB
+        Used                              : 32623 MiB
+    ECC Mode
+        Current                           : Enabled
+    ECC Errors
+        Volatile
+            SRAM Correctable              : 0
+            SRAM Uncorrectable            : 0
+            DRAM Correctable              : 13
+            DRAM Uncorrectable            : 0
+        Aggregate
+            SRAM Correctable              : 0
+            SRAM Uncorrectable            : 0
+            DRAM Correctable              : 13
+            DRAM Uncorrectable            : 0
+    Remapped Rows
+        Correctable Error                 : 0
+        Uncorrectable Error               : 0
+        Pending                           : No
+        Remapping Failure Occurred        : No
+    Temperature
+        GPU Current Temp                  : 83 C
+        GPU Shutdown Temp                 : 95 C
+        GPU Slowdown Temp                 : 92 C
+    Power Readings
+        Power Draw                        : 622.24 W
+        Current Power Limit               : 700.00 W
+    Clocks Event Reasons
+        Idle                              : Not Active
+        SW Thermal Slowdown               : Not Active
+    Power On Hours (from InfoROM)         : 1431

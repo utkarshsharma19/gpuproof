@@ -1,0 +1,5 @@
+[ 2516.249261] NVRM: loading NVIDIA UNIX x86_64 Kernel Module  560.35.03
+[ 2890.067391] NVRM: GPU 00000000:61:00.0: NVIDIA A100-PCIE-40GB detected
+[ 3268.096411] IPv6: ADDRCONF(NETDEV_CHANGE): eth0: link becomes ready
+[ 3278.339070] nvidia-nvlink: Nvlink Core is being initialized
+[ 3468.754078] nvidia-uvm: Loaded the UVM driver, major device number 509.

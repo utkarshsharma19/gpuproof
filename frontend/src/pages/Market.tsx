@@ -8,6 +8,7 @@ import { Page } from "../components/Layout";
 import { Battery, CheckList, Callout, Empty, ErrorText, LevelBadge, Skeleton, VerdictBadge } from "../components/ui";
 import { LineChart, Sparkline } from "../components/charts";
 import { HealthReport, TelemetryTable } from "../components/HealthReport";
+import { EvidenceCheck } from "../components/EvidenceCheck";
 
 type Mode = "rent" | "buy";
 const COLS: [string | null, string, string][] = [
@@ -147,6 +148,7 @@ function GpuDrawer({ id, mode, onClose }: { id: string; mode: Mode; onClose: () 
         {!g ? <div className="drawer-s"><Skeleton rows={8} /></div> : (
           <>
             <div className="drawer-s"><div className="section-title">Health report</div><HealthReport report={g.report} gpu={g} /></div>
+            {user && <div className="drawer-s"><div className="section-title">Check a seller's document</div><EvidenceCheck gid={g.id} /></div>}
             <div className="drawer-s">
               <div className="section-title">{isRent ? "Rent" : "Buy"} · test mode</div>
               {!user ? <Callout tone="info"><Link to={`/login?next=/`}>Log in</Link> to {isRent ? "rent" : "make an offer on"} this GPU.</Callout>

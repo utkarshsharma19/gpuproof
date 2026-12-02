@@ -11,7 +11,7 @@ import hashlib
 import json
 import re
 
-from .llm import TRACE_DIR, Reply, Tracer, estimate_input_tokens
+from .llm import TRACE_DIR, Reply, Tracer, estimate_input_tokens, trace_safe
 from .synth import DAY_FIELDS
 
 RANK = ["healthy", "watch", "risky", "failing"]
@@ -221,6 +221,19 @@ def mock_advisor(user: str) -> dict:
             "problems": problems, "questions": questions, "proposals": proposals}
 
 
+def mock_evidence_read(user) -> dict:
+    """Offline stand-in: reads 'field = value' lines from a text document; images and PDFs give no claims."""
+    import re
+    text = "\n".join(p.get("text", "") for p in user) if isinstance(user, list) else str(user)
+    claims = [{"field": m.group(1), "value": float(m.group(2)), "seen": m.group(0)}
+              for m in re.finditer(r"\b(temp_c|ecc_uncorrected|remapped_rows|pcie_width|power_on_hours|memory_gb)\s*=\s*(\d+(?:\.\d+)?)", text)]
+    return {"kind": "text", "summary": "[MOCK] read key = value lines", "claims": claims}
+
+
+def mock_evidence_skeptic(user) -> dict:
+    return {"verdicts": [], "missed": []}
+
+
 def mock_alert(user: str) -> dict:
     d = json.loads(user)
     a, terms = d["alert"], d.get("sla_terms") or {}
@@ -241,10 +254,11 @@ class MockClient:
     def chat(self, task: str, system: str, user: str, max_tokens: int = 900) -> Reply:
         fn = {"analyze": mock_analyze, "second_opinion": mock_second,
               "parse_rules": mock_rules, "explain_conflicts": mock_explain,
-              "sla_explain": mock_sla, "readiness": mock_readiness, "advisor": mock_advisor, "alert": mock_alert}[task]
+              "sla_explain": mock_sla, "readiness": mock_readiness, "advisor": mock_advisor, "alert": mock_alert,
+              "evidence_read": mock_evidence_read, "evidence_skeptic": mock_evidence_skeptic}[task]
         text = json.dumps(fn(user))
         pt = estimate_input_tokens(system, user)
         ct = len(text) // 4
-        self.tracer.log(task=task, model="MOCK", system=system, user=user, response=text,
+        self.tracer.log(task=task, model="MOCK", system=system, user=trace_safe(user), response=text,
                         usage={"prompt_tokens": pt, "completion_tokens": ct}, cost_usd=0.0)
         return Reply(text, pt, ct, 0, 0.0)

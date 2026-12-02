@@ -1,0 +1,59 @@
+==============NVSMI LOG==============
+
+Timestamp                                 : Tue Dec  1 14:22:51 2026
+Driver Version                            : 550.54.15
+CUDA Version                              : 12.4
+
+Attached GPUs                             : 1
+GPU 00000000:2F:00.0
+    Product Name                          : NVIDIA A100-PCIE-40GB
+    Product Brand                         : NVIDIA
+    Display Mode                          : Disabled
+    Persistence Mode                      : Enabled
+    Serial Number                         : 7794064994388
+    GPU UUID                              : GPU-59d2f76-3525-4c1e-9f0a-e882ee3d05
+    Inforom Version
+        Image Version                     : G503.0201.00.03
+    PCI
+        Bus                               : 0x2F
+        GPU Link Info
+            PCIe Generation
+                Max                       : 4
+                Current                   : 4
+            Link Width
+                Max                       : 16x
+                Current                   : 16x
+        Replays Since Reset               : 1
+    FB Memory Usage
+        Total                             : 40960 MiB
+        Reserved                          : 640 MiB
+        Used                              : 16384 MiB
+    ECC Mode
+        Current                           : Enabled
+    ECC Errors
+        Volatile
+            SRAM Correctable              : 0
+            SRAM Uncorrectable            : 0
+            DRAM Correctable              : 15
+            DRAM Uncorrectable            : 0
+        Aggregate
+            SRAM Correctable              : 0
+            SRAM Uncorrectable            : 0
+            DRAM Correctable              : 15
+            DRAM Uncorrectable            : 0
+    Remapped Rows
+        Correctable Error                 : 0
+        Uncorrectable Error               : 0
+        Pending                           : No
+        Remapping Failure Occurred        : No
+    Temperature
+        GPU Current Temp                  : 74 C
+        GPU Shutdown Temp                 : 95 C
+        GPU Slowdown Temp                 : 92 C
+    Power Readings
+        Power Draw                        : 250.34 W
+        Current Power Limit               : 250.00 W
+    Clocks Event Reasons
+        Idle                              : Not Active
+        SW Thermal Slowdown               : Not Active
+    Power On Hours (from InfoROM)         : 1632

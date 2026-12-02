@@ -3300,6 +3300,52 @@ def _viewer_role(gid: str, user: dict) -> tuple[str | None, dict | None]:
     return None, rental
 
 
+class EvidenceIn(BaseModel):
+    filename: str = Field("document", max_length=200)
+    mime: str = Field("text/plain", max_length=100)
+    data_b64: str = Field("", max_length=8_200_000)
+    text: str = Field("", max_length=60_000)
+
+
+@app.post("/api/gpus/{gid}/evidence")
+def check_evidence(gid: str, body: EvidenceIn, user=Depends(need())):
+    """Drop in anything: a screenshot, photo, log or PDF about this GPU is read by Ember, every claim is
+    re-read by an Ember skeptic, and code compares the surviving claims with the GPU's signed record."""
+    from . import evidence as EV
+    x = _gpu(gid)
+    if body.data_b64:
+        try:
+            data = base64.b64decode(body.data_b64, validate=True)
+        except Exception:
+            raise HTTPException(422, "The file could not be read.")
+    else:
+        data = body.text.encode()
+    if not data.strip():
+        raise HTTPException(422, "Add a file or paste some text.")
+    if len(data) > EV.MAX_BYTES:
+        raise HTTPException(413, "File is larger than 6 MB.")
+    mime = body.mime.lower()
+    if mime not in EV.IMAGE_TYPES | {"application/pdf"} and not mime.startswith("text/") and mime not in ("application/json", "application/octet-stream", ""):
+        raise HTTPException(415, "Use an image (PNG, JPEG, WebP), a PDF, or a text log.")
+    if mime in ("application/octet-stream", "", "application/json"):
+        mime = "text/plain"
+    key = hashlib.sha256(gid.encode() + data).hexdigest()
+    prev = STORE.docs("evidence", key)
+    if prev:
+        return prev[-1]
+    try:
+        res = EV.check_document(CLIENT, x["gpu"], EV.content_parts(mime, data, body.filename[:200]))
+    except (BudgetExceeded, LLMError) as e:
+        _model_error(e)
+    except Exception as e:
+        raise HTTPException(502, f"The AI answer could not be read: {str(e)[:150]}")
+    out = res | {"id": key[:16], "gpu_id": gid, "filename": body.filename[:200], "mime": mime, "bytes": len(data), "time": time.time(),
+                 "note": "Ember read the document, an Ember skeptic re-checked every reading, and code compared each claim with the signed record."}
+    STORE.append_doc("evidence", key, out)
+    STORE.audit(user["id"], "evidence_check", gpu=gid, verdict=out["verdict"], **out["counts"])
+    return out
+
+
 @app.get("/api/gpus/{gid}/network")
 def gpu_network(gid: str, user=Depends(need())):
     """Owner: totals and anomalies; during a rental the renter's peer addresses are hidden.

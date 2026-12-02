@@ -1,0 +1,59 @@
+==============NVSMI LOG==============
+
+Timestamp                                 : Tue Dec  1 14:22:51 2026
+Driver Version                            : 550.54.15
+CUDA Version                              : 12.4
+
+Attached GPUs                             : 1
+GPU 00000000:7A:00.0
+    Product Name                          : NVIDIA L40S
+    Product Brand                         : NVIDIA
+    Display Mode                          : Disabled
+    Persistence Mode                      : Enabled
+    Serial Number                         : 4923649349906
+    GPU UUID                              : GPU-1a5519e-9269-4c1e-9f0a-2c92e0ebb3
+    Inforom Version
+        Image Version                     : G503.0201.00.03
+    PCI
+        Bus                               : 0x7A
+        GPU Link Info
+            PCIe Generation
+                Max                       : 4
+                Current                   : 4
+            Link Width
+                Max                       : 16x
+                Current                   : 16x
+        Replays Since Reset               : 3
+    FB Memory Usage
+        Total                             : 46068 MiB
+        Reserved                          : 640 MiB
+        Used                              : 18427 MiB
+    ECC Mode
+        Current                           : Enabled
+    ECC Errors
+        Volatile
+            SRAM Correctable              : 0
+            SRAM Uncorrectable            : 0
+            DRAM Correctable              : 760
+            DRAM Uncorrectable            : 1
+        Aggregate
+            SRAM Correctable              : 0
+            SRAM Uncorrectable            : 0
+            DRAM Correctable              : 760
+            DRAM Uncorrectable            : 1
+    Remapped Rows
+        Correctable Error                 : 0
+        Uncorrectable Error               : 0
+        Pending                           : No
+        Remapping Failure Occurred        : No
+    Temperature
+        GPU Current Temp                  : 72 C
+        GPU Shutdown Temp                 : 95 C
+        GPU Slowdown Temp                 : 92 C
+    Power Readings
+        Power Draw                        : 242.95 W
+        Current Power Limit               : 350.00 W
+    Clocks Event Reasons
+        Idle                              : Not Active
+        SW Thermal Slowdown               : Not Active
+    Power On Hours (from InfoROM)         : 6156

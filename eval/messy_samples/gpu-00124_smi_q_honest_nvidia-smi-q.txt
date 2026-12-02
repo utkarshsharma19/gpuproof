@@ -1,0 +1,59 @@
+==============NVSMI LOG==============
+
+Timestamp                                 : Tue Dec  1 14:22:51 2026
+Driver Version                            : 550.54.15
+CUDA Version                              : 12.4
+
+Attached GPUs                             : 1
+GPU 00000000:80:00.0
+    Product Name                          : NVIDIA RTX 6000 Ada Generation
+    Product Brand                         : NVIDIA
+    Display Mode                          : Disabled
+    Persistence Mode                      : Enabled
+    Serial Number                         : 6173890656333
+    GPU UUID                              : GPU-a1fef5-2392-4c1e-9f0a-bebd8a7a37
+    Inforom Version
+        Image Version                     : G503.0201.00.03
+    PCI
+        Bus                               : 0x80
+        GPU Link Info
+            PCIe Generation
+                Max                       : 4
+                Current                   : 4
+            Link Width
+                Max                       : 16x
+                Current                   : 4x
+        Replays Since Reset               : 2
+    FB Memory Usage
+        Total                             : 49140 MiB
+        Reserved                          : 640 MiB
+        Used                              : 19656 MiB
+    ECC Mode
+        Current                           : Enabled
+    ECC Errors
+        Volatile
+            SRAM Correctable              : 0
+            SRAM Uncorrectable            : 0
+            DRAM Correctable              : 8
+            DRAM Uncorrectable            : 0
+        Aggregate
+            SRAM Correctable              : 0
+            SRAM Uncorrectable            : 0
+            DRAM Correctable              : 8
+            DRAM Uncorrectable            : 0
+    Remapped Rows
+        Correctable Error                 : 0
+        Uncorrectable Error               : 0
+        Pending                           : No
+        Remapping Failure Occurred        : No
+    Temperature
+        GPU Current Temp                  : 82 C
+        GPU Shutdown Temp                 : 95 C
+        GPU Slowdown Temp                 : 92 C
+    Power Readings
+        Power Draw                        : 220.62 W
+        Current Power Limit               : 300.00 W
+    Clocks Event Reasons
+        Idle                              : Not Active
+        SW Thermal Slowdown               : Not Active
+    Power On Hours (from InfoROM)         : 1249

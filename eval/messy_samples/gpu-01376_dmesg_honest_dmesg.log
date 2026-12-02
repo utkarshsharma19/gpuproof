@@ -1,0 +1,11 @@
+[26912.555521] NVRM: loading NVIDIA UNIX x86_64 Kernel Module  545.23.08
+[27304.699294] NVRM: GPU 00000000:84:00.0: NVIDIA A100-SXM4-80GB detected
+[27463.675075] IPv6: ADDRCONF(NETDEV_CHANGE): eth0: link becomes ready
+[27492.899683] audit: type=1400 audit(1701441600.123:42): apparmor="STATUS"
+[27744.685353] NVRM: Xid (PCI:0000:84:00.0): 48, pid=51219, name=python3, A double bit ECC error was detected
+[28056.091911] IPv6: ADDRCONF(NETDEV_CHANGE): eth0: link becomes ready
+[28164.009448] nvidia-nvlink: Nvlink Core is being initialized
+[28198.876256] NVRM: Xid (PCI:0000:84:00.0): 63, pid=8064, name=python3, Row remapping event recorded
+[28331.917180] nvidia-uvm: Loaded the UVM driver, major device number 509.
+[28717.548026] systemd[1]: Started Docker Application Container Engine.
+[29020.766653] nvidia-nvlink: Nvlink Core is being initialized

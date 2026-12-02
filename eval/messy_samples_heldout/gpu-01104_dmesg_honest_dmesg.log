@@ -1,0 +1,11 @@
+[13755.737847] NVRM: loading NVIDIA UNIX x86_64 Kernel Module  560.35.03
+[14088.476328] NVRM: GPU 00000000:79:00.0: NVIDIA GeForce RTX 4090 detected
+[14092.196991] EXT4-fs (nvme0n1p2): mounted filesystem with ordered data mode
+[14152.142993] IPv6: ADDRCONF(NETDEV_CHANGE): eth0: link becomes ready
+[14504.960848] NVRM: Xid (PCI:0000:79:00.0): 48, pid=42069, name=python3, A double bit ECC error was detected
+[14889.229727] br-4f2a: port 1(veth9c1) entered forwarding state
+[15210.650467] nvidia-nvlink: Nvlink Core is being initialized
+[15581.434280] NVRM: Xid (PCI:0000:79:00.0): 63, pid=45191, name=python3, Row remapping event recorded
+[15725.415027] nvidia-nvlink: Nvlink Core is being initialized
+[15805.358055] br-4f2a: port 1(veth9c1) entered forwarding state
+[16082.420301] audit: type=1400 audit(1701441600.123:42): apparmor="STATUS"
