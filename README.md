@@ -198,13 +198,14 @@ Full details, per-task breakdown and limits: [docs/EMBER_REPORT.md](docs/EMBER_R
 | Measure | Value |
 |---|---|
 | GPUs scanned by Ember | 2,352 of 2,352 |
-| Cost per GPU (incl. second opinions) | $0.00045 |
-| Total Ember spend, all features | $1.1093 of $10 (3,405 calls) |
+| Cost per GPU (incl. second opinions) | $0.00046 |
+| Total Ember spend, all features | $1.7423 of $10 (4,740 calls) |
 | Exact verdict / within one level | 99.6% / 100.0% |
 | Fault recall / false alarms | 100.0% / 0.1% |
 | Cited values dropped by code | 42 of 1,638 |
 | Unverified evidence shown to users | 0.0% (enforced in code) |
 | Network-rule parsing (40 labelled cases) | 100.0% exact |
+| Drop in anything, held-out messy documents | 95.1% lies caught, 1.0% honest docs flagged |
 <!-- ember-numbers:end -->
 
 ---|---|

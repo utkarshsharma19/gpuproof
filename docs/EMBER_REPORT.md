@@ -1,19 +1,20 @@
 # Muse Ember report: how GPUProof used $10
 
-_Generated 2026-12-02 14:03 by `eval/make_report.py` from `traces/trace.jsonl`, `traces/spend.json`, `data/verdicts.jsonl` (a copy is in the repo as `eval/verdicts_ember.jsonl.gz`) and `eval/results_app.json`. Every number below is computed from those files._
+_Generated 2026-12-02 15:22 by `eval/make_report.py` from `traces/trace.jsonl`, `traces/spend.json`, `data/verdicts.jsonl` (a copy is in the repo as `eval/verdicts_ember.jsonl.gz`) and `eval/results_app.json`. Every number below is computed from those files._
 
 ## Summary
 
-- **Total Ember spend: $1.1093 of the $10 credit** (11.09%). The app's own guard stops all calls at $8.00.
-- **3,405 billed Ember calls**, 2,674,055 input tokens (1,268,292 cached), 1,927,397 output tokens.
-- **2,352 GPUs** got a full health report, at **$0.00045 per GPU** including second opinions. That is $0.45 per 1,000 GPUs, or about $1,356 a month to re-check 100,000 GPUs every day.
+- **Total Ember spend: $1.7423 of the $10 credit** (17.42%). The app's own guard stops all calls at $8.00.
+- **4,740 billed Ember calls**, 4,236,739 input tokens (1,593,912 cached), 2,943,244 output tokens.
+- **2,352 GPUs** got a full health report, at **$0.00046 per GPU** including second opinions. That is $0.46 per 1,000 GPUs, or about $1,390 a month to re-check 100,000 GPUs every day.
 - **Accuracy against hidden ground truth:** exact verdict 99.6%, within one level 100.0%, fault recall 100.0%, false alarms on healthy cards 0.1%.
 - **Evidence:** Ember cited 1,638 telemetry values; code re-checked each one against the raw data and dropped 42 (2.6%). Unverified evidence shown to users: 0.0%.
 - **Other app features on Ember:** network-rule parsing 100% exact on 40 labelled cases; alert explanations complete 100%; conflict explanations 100%; prompt-injection document: 0 harmful proposals got through.
+- **Drop in anything (images and PDFs read natively, plus an Ember skeptic):** on 200 held-out messy seller documents (phone photos, screenshots, logs, PDFs), 95.1% of planted lies caught, 1.0% of honest documents wrongly flagged, for $0.21.
 
 ## Why Ember fits this problem
 
-A used-GPU marketplace has to re-read every card's telemetry again and again: when it is listed, every day it stays listed, and every time an alert fires during a rental. One careful call on one card is easy; doing it on every card, every day, is only affordable when a call costs a small fraction of a cent. At Ember's price ($0.10 per 1M input tokens, $0.004 cached, $0.50 output) one health report costs $0.00045. The fixed instructions are the same on every call, so they are cached after the first one.
+A used-GPU marketplace has to re-read every card's telemetry again and again: when it is listed, every day it stays listed, and every time an alert fires during a rental. One careful call on one card is easy; doing it on every card, every day, is only affordable when a call costs a small fraction of a cent. At Ember's price ($0.10 per 1M input tokens, $0.004 cached, $0.50 output) one health report costs $0.00046. The fixed instructions are the same on every call, so they are cached after the first one.
 
 Ember never decides anything on its own. Code computes the facts (breaches, credits, conflicts, readiness checks, ownership); Ember reads them, writes the verdict and the explanation, and cites the exact values it relied on. Code then re-checks every cited value against the raw readings and removes anything that does not match.
 
@@ -24,9 +25,9 @@ Every GPU in the demo fleet (2,352 cards: 2000 standalone plus cluster nodes) ha
 | Measure | Value |
 |---|---|
 | GPUs with a report | 2,352 of 2,352 |
-| Calls (analysis + second opinion) | 2,393 + 858 |
-| Spend on the scan | $1.0628 |
-| Cost per GPU | $0.00045 |
+| Calls (analysis + second opinion) | 2,456 + 874 |
+| Spend on the scan | $1.0899 |
+| Cost per GPU | $0.00046 |
 | Exact verdict | 99.6% |
 | Within one level | 100.0% |
 | Fault recall (right verdict level and right cause) | 100.0% |
@@ -110,25 +111,64 @@ Telemetry collected by the GPUProof agent from a real Tesla T4 (Google Colab), s
 | real-ddbf2863 (Tesla T4) | healthy | 95 | 0 | n/a (healthy) | This GPU looks healthy and has no warning signs in its test data. It is still within its 24-month warranty and should suit inference, training, and development. |
 | real-ddbf2863 (Tesla T4) | healthy | 95 | 0 | n/a (healthy) | This GPU shows no signs of failure in the telemetry provided. It is suitable for inference, training, and development use. |
 
+## 3b. Drop in anything: messy documents, read natively by Ember
+
+Sellers send evidence in whatever form they have. Ember reads it natively (images and PDFs go straight into the request, no OCR step), lists every checkable claim, and a second Ember call with different instructions acts as a skeptic: it looks at the same document and tries to disprove each reading, and adds anything important the reader missed. Code then compares the surviving claims with the GPU's signed record. A reading the skeptic rejects never counts, and a contradiction is flagged only when the skeptic upheld the reading, so a misread cannot accuse an honest seller.
+
+Held-out test set (never used for tuning): 200 documents in five real-world formats (nvidia-smi screenshots, blurry tilted phone photos of a screen with glare, raw `nvidia-smi -q` dumps, `dmesg` excerpts, seller PDF inspection reports), each about a GPU in the fleet. About 45% carry one planted lie (relabelled model or memory, hidden uncorrectable ECC errors, hidden remapped rows, fewer power-on hours, a better PCIe link than the signed record); half are about GPUs that really have memory errors, so hidden-error lies are common. Generated by `eval/messy_docs.py` with a new seed; samples in `eval/messy_samples_heldout/`.
+
+| | Reader + skeptic + code | Reader + code only |
+|---|---|---|
+| Lies caught | 95.1% | 92.2% |
+| Honest documents wrongly flagged | 1.0% | 0.0% |
+| Documents judged correctly | 97.0% | 96.0% |
+
+Lies caught on the right field: 95.1%. Skeptic rejections: 10; claims the skeptic found that the reader missed: 19. Errors: 0. Time: 802 s for 200 documents (400 Ember calls, paced to the rate limit). Spend: $0.2054.
+
+| Format | Docs | Lies caught | Honest wrongly flagged | Correct |
+|---|---|---|---|---|
+| screenshot | 40 | 95.2% | 0.0% | 97.5% |
+| photo | 40 | 100.0% | 0.0% | 100.0% |
+| smi_q | 40 | 100.0% | 5.3% | 97.5% |
+| dmesg | 40 | 78.9% | 0.0% | 90.0% |
+| pdf | 40 | 100.0% | 0.0% | 100.0% |
+
+| Planted lie | Docs | Caught |
+|---|---|---|
+| ecc_uncorrected | 20 | 19 |
+| gpu_model | 61 | 57 |
+| power_on_hours | 18 | 18 |
+| remapped_rows | 3 | 3 |
+
+**First run, and what it taught us.** The first 200-document run caught 97.9% of lies but wrongly flagged 5.8% of honest documents (reader alone: 6.7%). Three causes: (1) the memory check was too tight: real cards report less usable memory than the number on the box (an L40S sold as 48 GB shows about 45 GB), so the tolerance went from 8% to 10%; (2) on kernel logs the reader turned an event line ("row remapping event recorded") into a count, so the reader now reports a count only when the document prints one; (3) a bug in the test set planted 2 lies in a field kernel logs never show. 
+After the fixes, the same 200 documents scored 100.0% lies caught and 0.0% honest documents flagged. Because the fixes were made by looking at those documents, that number is not a fair test; the held-out set above is.
+
+Where the skeptic helped: 3 lies were caught only because the skeptic found a value the reader had missed. Misses (5): dmesg hiding gpu_model, screenshot hiding ecc_uncorrected, dmesg hiding gpu_model, dmesg hiding gpu_model, dmesg hiding gpu_model. Wrongly flagged honest documents (1): smi_q (the skeptic added the correctable and uncorrectable parts of the remapped-row count as separate values, and each differed from the total).
+
+Honest limit: the documents are generated from the fleet's data in real formats, not collected from real sellers, so the answer key is known.
+
 ## 4. Spend breakdown (from the trace)
 
 | Task | Calls | Input tokens | Cached | Output tokens | of which reasoning | Cost |
 |---|---|---|---|---|---|---|
-| analyze | 2,393 | 2,054,461 | 1,160,072 | 1,465,180 | 1,239,248 | $0.8267 |
-| second_opinion | 858 | 537,356 | 78,184 | 379,749 | 346,573 | $0.2361 |
-| parse_rules | 105 | 28,587 | 11,484 | 41,351 | 34,225 | $0.0224 |
+| analyze | 2,456 | 2,108,623 | 1,171,072 | 1,501,612 | 1,269,926 | $0.8492 |
+| evidence_read | 611 | 724,645 | 169,228 | 488,230 | 370,285 | $0.3003 |
+| evidence_skeptic | 610 | 745,240 | 143,276 | 459,527 | 311,889 | $0.2905 |
+| second_opinion | 874 | 547,348 | 78,184 | 386,859 | 352,959 | $0.2407 |
+| parse_rules | 107 | 29,225 | 11,484 | 42,507 | 35,051 | $0.0231 |
 | sla_explain | 30 | 33,530 | 6,012 | 23,752 | 19,804 | $0.0147 |
-| advisor | 5 | 27,915 | 11,752 | 11,855 | 3,633 | $0.0076 |
+| advisor | 6 | 31,858 | 11,752 | 14,574 | 4,517 | $0.0093 |
 | alert | 17 | 8,154 | 1,860 | 10,532 | 8,851 | $0.0059 |
-| readiness | 15 | 4,452 | 928 | 8,851 | 7,206 | $0.0048 |
+| readiness | 17 | 5,356 | 928 | 10,280 | 8,292 | $0.0056 |
 | explain_conflicts | 11 | 2,195 | 116 | 4,703 | 3,893 | $0.0026 |
-| **total** | **3,434** | **2,696,650** | **1,270,408** | **1,945,973** | **1,663,433** | **$1.1207** |
+| evidence_probe | 1 | 565 | 0 | 668 | 612 | $0.0004 |
+| **total** | **4,740** | **4,236,739** | **1,593,912** | **2,943,244** | **2,386,079** | **$1.7423** |
 
-Cost check: the same token counts priced from scratch give $1.1207. Calls ran from 2026-11-28 01:25 to 14:01 UTC-05:00.
+Cost check: the same token counts priced from scratch give $1.7423. Calls ran from 2026-11-28 01:25 to 15:22 UTC-05:00.
 
 **Rate limit.** Ember allows 60 requests a minute per key (`x-ratelimit-limit-requests: 60`). The first full-scan attempt used 8 parallel workers with no pacing and got HTTP 429 on 2,307 requests; those were refused before running, so they cost nothing, and they are kept in the trace as errors. The client now paces itself to 55 requests a minute (`GPUPROOF_RPM`), and the scan resumed where it stopped. At that pace one key re-checks about 2,400 GPUs an hour.
 
-Finish reasons: stop: 3,281, length: 153.
+Finish reasons: stop: 4,587, length: 153.
 
 One 15-token connectivity probe (checking the rate-limit headers) was made outside the app's client and is not in the trace; it cost under $0.00001.
 
